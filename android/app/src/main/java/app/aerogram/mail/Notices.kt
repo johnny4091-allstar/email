@@ -39,7 +39,7 @@ class Notices(private val app: App) {
     private fun channel(id: String, name: Int, importance: Int) = manager.createNotificationChannel(NotificationChannel(id, app.getString(name), importance).apply { if (importance == NotificationManager.IMPORTANCE_MIN) setShowBadge(false) })
     private fun mail(id: String, name: String) = manager.createNotificationChannel(NotificationChannel(MAIL + id, name, NotificationManager.IMPORTANCE_DEFAULT).apply { group = ACCOUNTS; lockscreenVisibility = Notification.VISIBILITY_PRIVATE; enableLights(true); lightColor = COLOR })
 
-    /** `{ id, title, body, account, message, actions: [{ id, title }], silent }` */
+    /** `{ id, title, body, account, message, event, start, actions: [{ id, title }], silent }` */
     fun show(o: JSONObject) {
         val id = o.optString("id"); if (id.isEmpty()) return
         app.threads.execute {
@@ -59,7 +59,7 @@ class Notices(private val app: App) {
         val title = o.optString("title").take(200); val body = o.optString("body").take(1000)
         val b = NotificationCompat.Builder(app, channel).setSmallIcon(R.drawable.ic_notice).setColor(COLOR).setContentTitle(title).setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body)).setAutoCancel(true).setSilent(o.optBoolean("silent")).setWhen(System.currentTimeMillis()).setShowWhen(true)
-            .setContentIntent(open(id, message, account)).setCategory(if (isMail) NotificationCompat.CATEGORY_EMAIL else if (channel == REMIND) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_ERROR)
+            .setContentIntent(open(id, message, account, o.optString("event"), o.optLong("start"))).setCategory(if (isMail) NotificationCompat.CATEGORY_EMAIL else if (channel == REMIND) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_ERROR)
         if (isMail) {
             b.setSubText(name).setGroup(group).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(NotificationCompat.Builder(app, channel).setSmallIcon(R.drawable.ic_notice).setColor(COLOR).setContentTitle(app.getString(R.string.new_message)).setContentText(name).build())
@@ -84,7 +84,7 @@ class Notices(private val app: App) {
             when (id) { "archive" -> setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_ARCHIVE); "delete", "trash" -> setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_DELETE); "read" -> setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ) }
         }.build()
     }
-    private fun open(id: String, message: String, account: String): PendingIntent = PendingIntent.getActivity(app, 0, MainActivity.show(app, message, account).setData(Uri.fromParts("notice", id, null)), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    private fun open(id: String, message: String, account: String, event: String = "", start: Long = 0): PendingIntent = PendingIntent.getActivity(app, 0, MainActivity.show(app, message, account, event, start).setData(Uri.fromParts("notice", id, null)), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     @Suppress("MissingPermission") // `allowed` has just looked
     private fun put(tag: String, n: Notification) { if (allowed()) runCatching { post.notify(tag, ONE, n) }.onFailure { app.log("warn", "notification: ${it.javaClass.simpleName}") } }

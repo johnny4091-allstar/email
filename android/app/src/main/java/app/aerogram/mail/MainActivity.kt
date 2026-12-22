@@ -242,7 +242,7 @@ class MainActivity : ComponentActivity(), Face {
             }
             WRITE -> app.engine.forFace("compose", emptyMap<String, Any>())
             SEARCH -> shell?.event("search", null, keep = true)
-            SHOW -> i.getStringExtra("message")?.takeIf { ID.matches(it) }?.let { app.engine.forFace("open", mapOf("message" to it, "account" to i.getStringExtra("account").orEmpty().filter { c -> c.isLetterOrDigit() || c in "-_" })) }
+            SHOW -> i.getStringExtra("event")?.takeIf { ID.matches(it) }?.let { app.engine.forFace("open", mapOf("event" to it, "start" to i.getLongExtra("start", 0))) } ?: i.getStringExtra("message")?.takeIf { ID.matches(it) }?.let { app.engine.forFace("open", mapOf("message" to it, "account" to i.getStringExtra("account").orEmpty().filter { c -> c.isLetterOrDigit() || c in "-_" })) }
         }
     }
     /** Files are copied while we still may read them, then the letter opens with what could be read. */
@@ -287,7 +287,7 @@ class MainActivity : ComponentActivity(), Face {
         const val WRITE = "app.aerogram.mail.NEW"; const val SEARCH = "app.aerogram.mail.SEARCH"; const val SHOW = "app.aerogram.mail.SHOW"
         const val LOOK = "look"; const val ASKED = "asked-notifications"; private const val WARNED = "warned-limits"
         private val ID = Regex("^[\\w.:@-]{1,200}$")
-        fun show(c: Context, message: String, account: String): Intent = Intent(c, MainActivity::class.java).setAction(SHOW).putExtra("message", message.ifEmpty { null }).putExtra("account", account).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        fun show(c: Context, message: String, account: String, event: String = "", start: Long = 0): Intent = Intent(c, MainActivity::class.java).setAction(SHOW).putExtra("message", message.ifEmpty { null }).putExtra("account", account).putExtra("event", event.ifEmpty { null }).putExtra("start", start).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         fun write(c: Context): Intent = Intent(c, MainActivity::class.java).setAction(WRITE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }

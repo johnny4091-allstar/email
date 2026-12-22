@@ -91,11 +91,11 @@ const ANSWERS = {
 };
 const ORDERS = {
   browse, log, broken: (message) => { dialog.showErrorBox('Aerogram cannot open your mailbox', `${message}\n\nYour mail on the server is not affected.`); },
-  notify({ id, title, body, message, account, actions = [], silent = false }) {
+  notify({ id, title, body, message, account, event, start, actions = [], silent = false }) {
     if (!Notification.isSupported()) return;
     ORDERS.dismiss(id);
     const n = new Notification({ title: String(title).slice(0, 200), body: String(body || '').slice(0, 400), silent, icon: join(HERE, 'icons', 'icon.png'), actions: actions.slice(0, 3).map((a) => ({ type: 'button', text: a.title })) });
-    n.on('click', () => { showWindow(); if (message) toEngine({ kind: 'event', event: 'open', data: { message, account } }); });
+    n.on('click', () => { showWindow(); if (message || event) toEngine({ kind: 'event', event: 'open', data: message ? { message, account } : { event, start } }); });
     n.on('action', (e, index) => { const a = actions[e?.actionIndex ?? index]; if (a) toEngine({ kind: 'call', method: 'notificationAction', params: { message, account, action: a.id } }); });
     n.on('close', () => notes.delete(id));
     notes.set(id, n); n.show();

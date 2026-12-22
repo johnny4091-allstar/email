@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { canRun, isWeb, readMailto, safeName } from './safe.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), UI = join(HERE, 'ui'), ORIGIN = 'app://aerogram';
 const WINDOWS = process.platform === 'win32';
@@ -40,15 +41,6 @@ const loadSecrets = async () => { secrets ??= JSON.parse(await readFile(secretsF
 const storeSecrets = () => (writing = writing.catch(() => {}).then(async () => { await writeFile(`${secretsFile}.new`, JSON.stringify(secrets)); await rename(`${secretsFile}.new`, secretsFile); }));
 
 // --- files -----------------------------------------------------------------------------------------------
-// Types that can run something. They can be saved, never opened from the app.
-const RUNS = /\.(ade|adp|appinstaller|application|appref-ms|appx|appxbundle|bat|cab|chm|cmd|com|cpl|diagcab|dll|exe|gadget|hlp|hta|img|inf|ins|iso|isp|jar|jnlp|js|jse|library-ms|lnk|mde|msc|msh\d?|mshxml|msi|msix|msixbundle|msp|mst|ops|pif|ps\d?(xml)?|psc\d|psd1|psm1|pyw?|reg|rdp|scf|scr|sct|search-ms|settingcontent-ms|shb|shs|sys|theme|url|vb|vbe|vbs|vhdx?|vxd|website|ws|wsc|wsf|wsh|xbap|xll)$/i;
-const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
-function safeName(name) {
-  // eslint-disable-next-line no-control-regex
-  let n = basename(String(name || 'file').replace(/[\\/]/g, '_')).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069<>:"|?*]/g, '_').replace(/[. ]+$/, '').slice(-150) || 'file';
-  if (RESERVED.test(n)) n = `_${n}`;
-  return n;
-}
 const stored = (id) => { if (!/^[\w-]{1,120}$/.test(id)) throw new Error('Bad file id'); return join(MAIL, 'files', id); };
 /** Tell Windows the file came from the internet, so Office opens it in Protected View and SmartScreen looks at it. */
 const markOfTheWeb = (path) => (WINDOWS ? writeFile(`${path}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {}) : null);
@@ -56,7 +48,6 @@ const opened = join(app.getPath('temp'), 'Aerogram');
 
 // --- what the engine may ask for ----------------------------------------------------------------------------
 const notes = new Map();
-const isWeb = (url) => { try { return ['https:', 'http:', 'mailto:'].includes(new URL(url).protocol); } catch { return false; } };
 const browse = (url) => { if (isWeb(url)) return shell.openExternal(url); log('warn', 'refused to open an address'); };
 const ANSWERS = {
   async 'secret-get'(k) { const v = (await loadSecrets())[k]; if (!v) return null; const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(v, 'base64')); if (shouldReEncrypt) await ANSWERS['secret-set'](k, result); return result; },
@@ -77,7 +68,7 @@ const ANSWERS = {
   },
   async 'file-open'(id, name) {
     const wanted = safeName(name);
-    if (RUNS.test(wanted)) return { opened: false, reason: 'This kind of file can run programs, so Aerogram does not open it. You can save it instead.' };
+    if (canRun(wanted)) return { opened: false, reason: 'This kind of file can run programs, so Aerogram does not open it. You can save it instead.' };
     const folder = join(opened, randomUUID()), path = join(folder, wanted);
     await mkdir(folder, { recursive: true }); await copyFile(stored(id), path); await markOfTheWeb(path);
     const problem = await shell.openPath(path);
@@ -149,7 +140,7 @@ function createWindow({ hidden = false } = {}) {
   win.removeMenu();
   if (settings.maximized && !hidden) win.maximize();
   const keep = () => { if (!win.isMinimized()) { settings.maximized = win.isMaximized(); settings.bounds = win.getNormalBounds(); saveSettings(); } };
-  win.on('close', (e) => { keep(); if (!quitting && settings.tray) { e.preventDefault(); win.hide(); } });
+  win.on('close', (e) => { keep(); if (!quitting && settings.tray) { e.preventDefault(); win.hide(); if (!settings.toldTray) { settings.toldTray = true; saveSettings(); if (WINDOWS) tray?.displayBalloon({ title: 'Aerogram keeps checking for mail', content: 'You find it beside the clock. To close it completely, right-click the symbol and choose Quit.' }); } } });
   win.on('closed', () => { win = null; if (!quitting) app.quit(); });
   win.once('ready-to-show', () => { if (!hidden) win.show(); });
   // The window shows our own pages and nothing else.
@@ -184,12 +175,10 @@ function createTray() {
 
 // --- links from other programs ------------------------------------------------------------------------------
 function mailto(text) {
-  let url; try { url = new URL(text); } catch { return; }
-  if (url.protocol !== 'mailto:') return;
-  const q = url.searchParams, list = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
-  let to = ''; try { to = decodeURIComponent(url.pathname); } catch { to = url.pathname; }
-  showWindow(); // attachments named in a link are ignored: a web page must not be able to add files
-  toEngine({ kind: 'event', event: 'compose', data: { to: [...list(to), ...list(q.get('to'))], cc: list(q.get('cc')), bcc: list(q.get('bcc')), subject: q.get('subject') || '', body: q.get('body') || '' } });
+  const draft = readMailto(text);
+  if (!draft) return;
+  showWindow();
+  toEngine({ kind: 'event', event: 'compose', data: draft });
 }
 const linkIn = (argv) => argv.find((a) => /^mailto:/i.test(a));
 app.on('second-instance', (_, argv) => { const link = linkIn(argv); if (link) mailto(link); else showWindow(); });

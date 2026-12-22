@@ -11,7 +11,7 @@
     "desktop": "node tools/build.mjs desktop && electron build/desktop",
     "package:windows": "bash tools/package-windows.sh",
     "testserver": "node tools/testserver/server.mjs",
-    "test:engine": "node --no-warnings --test \"engine/test/*.test.js\""
+    "test:engine": "node --no-warnings --test \"engine/test/*.test.js\" \"desktop/test/*.test.js\""
   },
   "devDependencies": {
     "@noble/hashes": "2.5.1",

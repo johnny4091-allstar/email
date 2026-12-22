@@ -70,13 +70,13 @@ process.parentPort.on('message', async ({ data, ports }) => {
   if (data.kind === 'port') {
     ui?.close();
     ui = ports[0];
-    ui.on('message', async ({ data: text }) => { const from = ui, { id, method, params } = JSON.parse(text); const answer = await (await ready).call(method, params); from.postMessage(JSON.stringify({ id, ...answer })); });
+    ui.on('message', async ({ data: text }) => { const from = ui, { id, method, params } = JSON.parse(text); const answer = await ready.then((e) => e.call(method, params), () => ({ error: { code: 'server', message: 'The mailbox on this computer cannot be opened.' } })); from.postMessage(JSON.stringify({ id, ...answer })); });
     ui.start();
     queued.splice(0).forEach(([e, d]) => send(e, d));
   }
   if (data.kind === 'event') send(data.event, data.data);
-  if (data.kind === 'call') (await ready).call(data.method, data.params);
+  if (data.kind === 'call') ready.then((e) => e.call(data.method, data.params), () => {});
   if (data.kind === 'online') { if (online !== data.online) { online = data.online; host.fire(online ? 'online' : 'offline'); } }
   if (data.kind === 'resume') host.fire('resume');
-  if (data.kind === 'stop') { await Promise.race([(await ready).stop(), new Promise((r) => { setTimeout(r, 4000); })]); host.db.close(); process.exit(0); }
+  if (data.kind === 'stop') { await Promise.race([ready.then((e) => e.stop(), () => {}), new Promise((r) => { setTimeout(r, 4000); })]); host.db.close(); process.exit(0); }
 });

@@ -9,6 +9,7 @@ export const tuning = {
   grace: 20000, // a folder is deleted on the server only this long after the person did it, so that Undo costs nothing
   young: 5000, // a folder known for a shorter time than this cannot have been deleted on purpose: the interface has not shown it yet
   later: 60000, // before a wish that could not be carried out now is tried again
+  rest: 2000, // a line that nobody keeps open hangs up this long after its last job
   patience: 120000, // a message that the server took without saying where it is may stay unseen this long
   pauses: [2, 5, 15, 30, 60, 120, 300, 600].map((s) => s * 1000), // between attempts to connect
 };
@@ -83,7 +84,8 @@ async function goodbye(client) {
 }
 /** Jobs run one at a time, the most urgent first (level 0 background, 1 normal, 2 somebody is waiting). */
 export class Line {
-  constructor(ctx, id) { this.ctx = ctx; this.id = id; this.queue = []; this.client = null; this.busy = false; this.closed = false; this.failures = 0; this.until = 0; this.last = null; }
+  /** keep: stay connected between jobs. Without it (a short run in the background) the line hangs up by itself soon after the last one. */
+  constructor(ctx, id) { this.keep = false; this.ctx = ctx; this.id = id; this.queue = []; this.client = null; this.busy = false; this.closed = false; this.failures = 0; this.until = 0; this.last = null; }
 
   /**
    * job(client) => result. Nothing else happens on this account's connection meanwhile, so a job may read the database,
@@ -101,12 +103,14 @@ export class Line {
   async pump() {
     if (this.busy) return;
     this.busy = true;
+    clearTimeout(this.leaving);
     while (this.queue.length) {
       const item = this.queue.shift();
       try { item.resolve(await this.perform(item)); } catch (e) { item.reject(e); }
     }
     this.busy = false;
     this.quiet?.();
+    if (!this.keep && this.client && !this.closed) this.leaving = setTimeout(() => this.rest(), tuning.rest);
   }
   async perform(item) {
     for (let turn = 0; ; turn++) {
@@ -123,7 +127,7 @@ export class Line {
         if (client.usable) {
           if (e instanceof MailError || e instanceof Refused) throw e;
           // Neither the server nor the line: a mistake of our own. The person gets a plain sentence, the log gets the place.
-          if (!e?.code && !e?.responseStatus) this.ctx.log('error', `sync: ${e?.stack || e}`);
+          if ((!e?.code && !e?.responseStatus) || /SQL/i.test(e.code)) this.ctx.log('error', `sync: ${String(e?.stack || e).replace(/"[^"\n]*"/g, '"…"')}`); // what is in quotes could come from a message
           throw explain(e, host);
         }
         this.drop(client);
@@ -169,6 +173,7 @@ export class Line {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.leaving);
     for (const x of this.queue.splice(0)) x.reject(new MailError('cancelled', 'The app is closing.'));
     const client = this.client;
     this.client = null;

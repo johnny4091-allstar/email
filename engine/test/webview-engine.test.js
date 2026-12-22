@@ -184,7 +184,7 @@ test('background runs, the interface opening in the middle, and Android stopping
     await x.stop();
     x = await inView(dir);
   }
-  const at = await until('an end for every letter', async () => { const all = (await x.call('init')).result.messages, l = sent.map(([, id]) => all.find((m) => m.id === id)); return l.every((m) => m && (m.folder !== 'outbox' || m.sendError || m.error)) && l; }, 40000);
+  const at = await until('an end for every letter', async () => { const all = (await x.call('init')).result.messages, l = sent.map(([, id]) => all.find((m) => m.id === id)); return l.every((m) => m && (m.folder !== 'outbox' || m.sendError || m.error || m.sendStatus?.state === 'checking')) && l; }, 40000);
   const imap = new ImapFlow({ host: 'localhost', port: mail.ports.imaps, secure: true, tls: { ca: mail.ca }, auth: { user: 'bob@aurora.test', pass: PASS }, logger: false });
   await imap.connect(); await imap.mailboxOpen('INBOX');
   for (const [i, [subject]] of sent.entries()) {

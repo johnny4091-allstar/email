@@ -29,7 +29,7 @@ function condition({ key, value, neg }, { gmail, now }) {
   const date = (d, k, days) => (d && !neg ? { [k]: wider(d, days) } : null);
   const plain = {
     from: () => ({ from: v }), cc: () => ({ cc: v }), subject: () => ({ subject: v }), to: () => ({ or: [{ to: v }, { cc: v }, { bcc: v }] }),
-    is: () => ({ unread: { seen: false }, read: { seen: true }, flagged: { flagged: true }, starred: { flagged: true } })[v],
+    is: () => new Map([['unread', { seen: false }], ['read', { seen: true }], ['flagged', { flagged: true }], ['starred', { flagged: true }]]).get(v),
     has: () => (gmail && v.startsWith('attach') ? { gmraw: 'has:attachment' } : null),
     filename: () => (gmail ? { gmraw: `filename:"${v.replace(/"/g, ' ')}"` } : null),
     before: () => date(day(v, now), 'before', 1), older_than: () => date(span(v) && new Date(now - span(v)), 'before', 1),

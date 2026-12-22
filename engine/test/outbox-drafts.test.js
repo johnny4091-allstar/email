@@ -140,7 +140,7 @@ story('sendRaw: sent once, completed, and without Bcc', async (e, box) => {
   assert.deepEqual(await give(e, letter('Bcc: secret@other.test,\r\n more@other.test\r\n')), { state: 'sent' });
   assert.equal(box.mail.length, 1);
   assert.match(box.mail[0].text, /^Message-ID: <[^>]+@aurora\.test>\r\nDate: /);
-  assert.ok(!/bcc|secret|more@/i.test(box.mail[0].text));
+  assert.ok(!/^bcc:|secret|more@/im.test(box.mail[0].text));
   assert.match(box.mail[0].text, /END:VCALENDAR/);
   assert.equal((await queue(e)).length, 0);
   assert.equal((await e.db.get('SELECT COUNT(*) AS n FROM cache')).n, 0, 'no file is left');

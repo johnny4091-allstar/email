@@ -260,7 +260,7 @@ test('text and files of a message are opened, and its files belong to the entry 
 
 test('counts are right while older mail is only at the server', async () => {
   const { box, x } = await setup((b) => { for (let i = 0; i < 5; i++) b.add('inbox', { subject: `New ${i}` }); for (let i = 0; i < 7; i++) b.add('inbox', { subject: `Old ${i}`, at: Date.now() - (200 + i) * 24 * HOUR }); });
-  const count = async () => (await x.store.counts()).ann.inbox;
+  const count = async () => { const { unread, total } = (await x.store.counts()).ann.inbox; return { unread, total }; };
   assert.deepEqual(await count(), { unread: 12, total: 12 });
   await x.commit({ id: (await x.find('New 1')).id, patch: { unread: false } }, { id: (await x.find('New 2')).id, patch: { folder: 'archive' } });
   box.fault((r) => r.method === 'GET' && /mailFolders$/.test(r.path), { status: 500 }, 9); // before the folders are listed again

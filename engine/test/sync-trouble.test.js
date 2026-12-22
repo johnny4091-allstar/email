@@ -13,10 +13,10 @@ import { DAY, PASS, app, closeAll, differences, letter, newUser, other, proxy, s
 Object.assign(tuning, { grace: 0, young: 0, later: 400, pauses: [60, 100, 200] });
 before(async () => { if (!skip) await startServer('synctrouble'); });
 after(stopServer);
-const it = (name, fn) => test(name, { skip, timeout: 60000 }, async () => {
+const cases = [], it = (name, fn) => cases.push([name, { skip, timeout: 60000 }, async () => {
   const open = [];
   try { await fn((x) => { open.push(x); return x; }); } finally { await closeAll(open); }
-});
+}]);
 const list = (n, name = 'Note', from = 0) => Array.from({ length: n }, (_, i) => ({ raw: letter({ subject: `${name} ${from + i}` }), date: Date.now() - (i + 1) * 3600e3 }));
 const text = (o) => new TextEncoder().encode(letter(o));
 /** Both sides are the same in the end. */
@@ -27,7 +27,7 @@ async function agree(x, c, account = x.id) {
   assert.deepEqual(x.errors(), []);
 }
 
-test('the connection breaks while reading: nothing is missing and nothing is there twice', { skip, timeout: 60000 }, async (t) => {
+test('the connection breaks while reading: nothing is missing and nothing is there twice', { skip, timeout: 60000, concurrency: 8 }, async (t) => {
   await Promise.all([/LIST/, /SELECT INBOX/, /SELECT Projects/, /UID SEARCH/, /UID FETCH .*ENVELOPE/, /UID FETCH .*BODY\.PEEK\[1\]/, /IDLE/].flatMap((on) => ['cut-before', 'cut-after', 'silent'].map((how) => t.test(`${how} ${on}`, async () => {
     const open = [], own = (x) => { open.push(x); return x; };
     tuning.silence = 1500;
@@ -226,5 +226,8 @@ it('a short run in the background reads the news, carries out the wishes and han
   await x.commit({ id: (await x.find('Note 3')).id, patch: { folder: 'archive' } });
   await x.engine.start({ background: true });
   assert.deepEqual([got, await c.subjects('Archive')], [['Fresh'], ['Note 3']]);
-  await sleep(100); assert.equal(p.conns.size, 0, 'no connection is left'); assert.ok(!p.log.some((l) => /IDLE/.test(l)));
+  await until(() => !p.conns.size, 'every connection to be closed', 5000); assert.ok(!p.log.some((l) => /IDLE/.test(l)));
 });
+
+// Every case has its own mailbox, so they can run side by side.
+test('trouble', { concurrency: 6, timeout: 100000 }, (t) => Promise.all(cases.map((c) => t.test(...c))));

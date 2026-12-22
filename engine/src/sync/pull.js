@@ -307,6 +307,33 @@ export function createPull(ctx, { book, change }) {
         if (Object.entries(patch).some(([k, v]) => r[k] !== v)) await update(r, patch);
       }
     },
+    /**
+     * Gmail's labels are not the ones we knew. It does not have to report the messages as changed when a label is renamed
+     * or deleted, so these are asked for: whatever wears a new label, and whatever is here in a folder that is gone.
+     */
+    async regroup(client, id, added) {
+      const rows = await book.rows(id), gm = gmailOf(rows);
+      if (!gm?.all.uidnext) return;
+      const real = new Set([...rows.map((r) => r.ui), ...((await ctx.store.account(id))?.folders || []).map((f) => f.id)]), uids = new Set();
+      for (const { folder } of await db.all('SELECT DISTINCT folder FROM messages WHERE account = ? AND deleted = 0', [id])) if (folder?.startsWith('f-') && !real.has(folder)) {
+        for (const p of await db.all('SELECT p.uid FROM places p JOIN messages m ON m.id = p.message WHERE p.folder = ? AND m.account = ? AND m.folder = ? AND m.deleted = 0', [gm.all.id, id, folder])) uids.add(p.uid);
+      }
+      if (!uids.size && !added.length) return;
+      await open(client, gm.all.path);
+      for (const path of added) for (const part of chunks(await search(client, { uid: `1:${Math.max(1, gm.all.uidnext - 1)}`, labels: { has: [path] } }))) for (const r of await known(gm.all, part)) uids.add(r.uid);
+      for (const part of chunks([...uids])) await pull.compare(client, id, gm.all, part, gm);
+      // Messages that wore a label before we knew that it is a folder.
+      for (const path of added) {
+        const rows = await db.all('SELECT id, json, srv FROM messages WHERE account = ? AND deleted = 0 AND instr(srv, ?) > 0', [id, JSON.stringify(path)]), ops = [];
+        for (const r of rows) {
+          const json = JSON.parse(r.json), srv = JSON.parse(r.srv);
+          if (!srv.labels?.includes(path) || ['trash', 'junk'].includes(srv.folder)) continue; // there the labels say nothing about where it is
+          const facts = { folder: gmailFolder(srv.labels, gm.names, json.folder, srv.labels.filter((l) => !added.includes(l))) };
+          if (facts.folder !== srv.folder) ops.push({ kind: 'set', c: 'messages', id: r.id, patch: follow(json, srv, facts), srv: facts });
+        }
+        for (const part of chunks(ops)) await change(part);
+      }
+    },
     /** The server's numbers for a folder that is not completely here, after something we did to it. */
     async count(row, { total = 0, unseen = 0 }) {
       if (row && !row.complete && row.total != null) await update(row, { total: Math.max(0, row.total + total), unseen: Math.max(0, (row.unseen || 0) + unseen) });

@@ -6,13 +6,13 @@ import { fakeGmail } from './sync-gmail.js';
 import { DAY, app, closeAll, letter, sleep, until } from './sync-kit.js';
 
 Object.assign(tuning, { grace: 0, young: 0, later: 300, pauses: [60, 100, 200] });
-const it = (name, fn) => test(name, { timeout: 40000 }, async () => {
+const cases = [], it = (name, fn) => cases.push([name, { timeout: 40000 }, async () => {
   const open = [], own = (x) => { open.push(x); return x; }, g = own(await fakeGmail());
   try {
     await fn({ g, own, start: async (more = {}, options) => own(await app({ user: g.user, port: g.port, pass: g.pass, private: { savesSent: true }, ...more }, options)) });
     assert.equal(g.problem, undefined);
   } finally { await closeAll(open); }
-});
+}]);
 const add = (g, subject, options = {}) => g.add(letter({ subject, date: options.date }), options), labels = (m) => [...m.labels].sort().join(' ');
 /** What the app shows must be true at Gmail, for every message, and every message must be there once. */
 async function differences(g, x) {
@@ -90,7 +90,8 @@ it('drafts are replaced, and what Gmail files in Sent by itself becomes our mess
   for (const v of ['v1', 'v2', 'v3']) await x.sync.append(account, 'drafts', raw(v), { flags: ['\\Draft', '\\Seen'], message: id });
   await x.pass(); await until(() => g.messages.length === 1, 'the old versions to go');
   assert.deepEqual([g.subject(g.messages[0]), labels(g.messages[0])], ['v3', '\\Drafts']);
-  await x.commit({ id, patch: { folder: 'sent' } });
+  await x.commit({ id, patch: { folder: 'sent' } }); await sleep(700); await x.pass();
+  assert.equal((await x.find('v3'))?.folder ?? (await x.all())[0].folder, 'sent', 'sent mail must never look like a draft again'); assert.deepEqual(x.toasts(), []);
   g.add(letter({ subject: 'Final', id: msgid }), { labels: ['\\Sent'], flags: ['\\Seen'] });
   await x.pass(); await x.pass(); await until(() => g.messages.length === 1, 'the draft to go');
   const all = await x.all(); assert.deepEqual(all.map((m) => [m.id, m.folder]), [[id, 'sent']]);
@@ -116,6 +117,18 @@ it('older mail, search, conversations, and text on demand', async ({ g, start })
   await x.call('older', { account: x.id, folder: 'archive' }); assert.deepEqual(await x.subjects('archive'), ['Old 6', 'Old 7', 'Treasure']);
   assert.match(new TextDecoder().decode(await x.sync.raw(hit.ids[0])), /golden map/);
   assert.equal(new TextDecoder().decode((await x.sync.part(hit.ids[0], '1')).bytes).trim(), 'the golden map');
+});
+
+it('a label that is renamed or deleted at Gmail takes no message out of sight', async ({ g, start }) => {
+  for (const [s, l] of [['A', ['Work']], ['B', ['Work', 'Family']], ['C', ['Family']], ['D', ['\\Inbox', 'Family']], ['E', []]]) add(g, s, { labels: l });
+  const x = await start(); await x.idle(); await agree(g, x);
+  const old = await x.find('A'); await x.commit({ id: old.id, patch: { pinned: true } });
+  g.relabel('Work', 'Clients'); await x.pass(); await agree(g, x);
+  const now = await x.find('A'); assert.deepEqual([now.id, now.pinned, now.folder], [old.id, true, (await x.folder('Clients')).id]);
+  g.relabel('Family'); await x.pass(); await agree(g, x);
+  const folders = new Set(['inbox', 'archive', ...(await x.ctx.store.account(x.id)).folders.map((f) => f.id)]);
+  assert.deepEqual((await x.all()).filter((m) => !folders.has(m.folder)), [], 'every message is in a folder that exists');
+  assert.equal((await x.find('C')).folder, 'archive'); assert.equal(g.messages.length, 5); assert.equal(g.uploads, 0);
 });
 
 it('mail moves between two Gmail mailboxes', async ({ g, own }) => {
@@ -157,3 +170,17 @@ for (const [on, wish] of [[/^UID STORE .*LABELS/, { folder: 'archive' }], [/^UID
     assert.equal(g.messages.length, 3); const m = await x.find('A'); for (const [k, v] of Object.entries(wish)) assert.equal(m[k], v);
   });
 }
+
+for (const how of ['cut-before', 'cut-after']) for (const ui of ['drafts', 'sent']) {
+  it(`${how} an upload to ${ui}: it is there once`, async ({ g, start }) => {
+    const x = await start(), account = await x.ctx.store.account(x.id); await x.idle();
+    await x.commit({ kind: 'add', item: { id: 'm-1', account: x.id, folder: ui, subject: 'Plan', from: {}, to: [], date: Date.now(), msgid: 'p@example.test', unread: false } });
+    const r = g.rule(/^APPEND/, how); await x.sync.append(account, ui, new TextEncoder().encode(letter({ subject: 'Plan', id: 'p@example.test' })), { flags: ['\\Seen'], message: 'm-1' }).catch(() => {});
+    await x.pass({ fail: true }); if (!g.messages.length) await x.sync.append(account, ui, new TextEncoder().encode(letter({ subject: 'Plan', id: 'p@example.test' })), { flags: ['\\Seen'], message: 'm-1' });
+    await x.pass(); await x.pass(); assert.ok(r.hit); assert.equal(g.messages.length, 1);
+    assert.deepEqual((await x.all()).map((m) => [m.id, m.folder]), [['m-1', ui]]); assert.deepEqual(await x.check(), { dup: 0, orphans: 0, lost: 0 }); assert.deepEqual(x.errors(), []);
+  });
+}
+
+// Every case has its own mailbox, so they can run side by side.
+test('Gmail', { concurrency: 6, timeout: 100000 }, (t) => Promise.all(cases.map((c) => t.test(...c))));

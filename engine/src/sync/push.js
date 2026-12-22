@@ -25,7 +25,7 @@ export function refusal(e, what = 'this message') {
 /** The notes of one kind that belong to one account: bounds for the key. (LIKE would take the _ of an address for any character.) */
 const under = (kind, id) => [`${kind}:${id}:`, `${kind}:${id};`];
 /** What was refused in one run, told in one sentence each instead of one per message. */
-export function createState() { return { skip: new Map(), tries: new Map(), passing: new Map(), look: new Set(), leaving: new Set(), held: new Set(), stuck: new Map(), notes: new Map(), folders: false, scanned: false }; }
+export function createState() { return { skip: new Map(), tries: new Map(), passing: new Map(), look: new Set(), leaving: new Set(), held: new Set(), astray: new Map(), stuck: new Map(), notes: new Map(), folders: false, scanned: false }; }
 
 export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }) {
   const { db, store } = ctx, kept = new Map();
@@ -45,7 +45,9 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
     if (r.deleted) return here.length ? { kind: 'erase', from: here[0].folder, place: here[0] } : r.places.length || r.srv ? null : { kind: 'forget' };
     if (!here.length) return r.places.length || r.srv || json.folder === 'drafts' ? null : { kind: 'restore', row: r.id }; // drafts are uploaded by the outbox
     const target = json.folder, at = (gm ? null : here.find((p) => p.ui === target)) || here.find((p) => p.ui === srv.folder) || here[0];
-    if (target === 'sent' && at.role === 'drafts' && Date.now() - json.date < HOUR) return null; // was just sent: its final form is about to appear in Sent
+    // It was sent. The server still has the draft, and the final form is about to appear in Sent: the outbox puts it there, or
+    // the provider does. The draft must not take its place, and it must never look like an unsent one again.
+    if (target === 'sent' && (at.role === 'drafts' || srv.folder === 'drafts') && (gm || r.sending || Date.now() - json.date < HOUR)) return null;
     for (const k of Object.keys(FLAGS)) if (!!json[k] !== !!srv[k]) return { kind: 'flag', from: at.folder, place: at, k, value: !!json[k] };
     if (target === srv.folder) return null;
     if (!gm && at.ui === target) return { kind: 'landed', from: at.folder, place: at, others: here.filter((p) => p !== at) };
@@ -55,7 +57,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
 
   async function next(id, state, gm) {
     for (let after = 0; ;) {
-      const rows = await db.all("SELECT n, id, json, srv, deleted FROM messages WHERE dirty > 0 AND account = ? AND wait <= ? AND n > ? AND (deleted = 1 OR folder NOT IN ('outbox', 'scheduled')) ORDER BY n LIMIT 600", [id, Date.now(), after]);
+      const rows = await db.all("SELECT n, id, json, srv, deleted, sending FROM messages WHERE dirty > 0 AND account = ? AND wait <= ? AND n > ? AND (deleted = 1 OR folder NOT IN ('outbox', 'scheduled')) ORDER BY n LIMIT 600", [id, Date.now(), after]);
       if (!rows.length) return null;
       after = rows.at(-1).n;
       const where = await placesOf(rows.map((r) => r.id));
@@ -93,6 +95,10 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
   }
   const later = (state, rows, ms = tuning.later) => rows.forEach((r) => state.skip.set(r.id, Date.now() + ms));
 
+  const spotOf = (place, row) => `${place.folder}/${place.uid}/${row?.uidvalidity}`;
+  /** Their folder could not be opened, or is not the one we knew. They wait, but only until they are found somewhere else: see found(). */
+  const astray = (state, row, rows) => { later(state, rows); rows.forEach((r) => state.astray.set(r.id, spotOf(r.place, row))); };
+
   /** Do something for many messages. When the server refuses, find out for which ones, and leave the others alone. */
   async function attempt(state, rows, act, refuse) {
     let single = 0;
@@ -122,7 +128,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
   const acts = {
     async flag(client, id, { from, k, value, rows }, state) {
       const row = await book.byId(id, from), [flag, on] = FLAGS[k];
-      if (!(await enter(client, row, state))) return later(state, rows);
+      if (!(await enter(client, row, state))) return astray(state, row, rows);
       await attempt(state, rows, async (part) => {
         const uids = part.map((r) => r.place.uid);
         await setFlag(client, uids, flag, on(value));
@@ -155,10 +161,10 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
         await back(part);
         note(state, `move ${e.code === 'OVERQUOTA' ? 'full' : target}`, part.length, (n) => `${e.code === 'OVERQUOTA' ? 'The mailbox is full' : 'The mail server did not accept the move'}, so ${n === 1 ? 'a message was' : `${n} messages were`} put back.`);
       };
-      if (!(await enter(client, row, state))) return later(state, rows);
+      if (!(await enter(client, row, state))) return astray(state, row, rows);
       if (gm && row.extra.all && !['trash', 'junk'].includes(target)) return attempt(state, rows, (part) => relabel(client, part, was, to, gm, state), refuse);
       await attempt(state, rows, async (part) => {
-        if (!(await enter(client, row, state))) return later(state, part);
+        if (!(await enter(client, row, state))) return astray(state, row, part);
         if (!has(client, 'MOVE')) return copyThenErase(client, id, row, to, part, state);
         const map = await move(client, part.map((r) => r.place.uid), to.path), landed = map && !to.extra.virtual ? part.filter((r) => map.has(r.place.uid)) : [];
         const other = part.filter((r) => !landed.includes(r));
@@ -177,7 +183,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
     /** It is in its new folder already; what is left in the old one goes, after a look whether the new one is really there. */
     async landed(client, id, { from, rows }, state) {
       const row = await book.byId(id, from);
-      if (!(await enter(client, row, state, { fresh: true }))) return later(state, rows);
+      if (!(await enter(client, row, state, { fresh: true }))) return astray(state, row, rows);
       const there = new Set(await search(client, { uid: pack(rows.map((r) => r.place.uid)), deleted: false }));
       await pull.drop(row, rows.filter((r) => !there.has(r.place.uid)).map((r) => r.place.uid));
       const sure = rows.filter((r) => there.has(r.place.uid));
@@ -192,7 +198,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
     /** Delete for good. At Gmail that is only possible from Trash and Spam, so the message goes there first. */
     async erase(client, id, { from, rows }, state) {
       const row = await book.byId(id, from), gm = gmailOf(await book.rows(id)), box = await enter(client, row, state);
-      if (!box) return later(state, rows);
+      if (!box) return astray(state, row, rows);
       const refuse = async (part) => {
         await change(part.map((r) => ({ kind: 'add', c: 'messages', item: r.json, srv: {} })));
         note(state, 'erase', part.length, (n) => `The mail server did not delete ${n === 1 ? 'a message' : `${n} messages`}. ${n === 1 ? 'It is' : 'They are'} back in the list.`);
@@ -277,7 +283,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
   async function copyThenErase(client, id, row, to, part, state) {
     const at = await copies(client, to, part), rest = part.filter((r) => !at.has(r.id));
     if (rest.length) {
-      if (!(await enter(client, row, state))) return later(state, part);
+      if (!(await enter(client, row, state))) return astray(state, row, part);
       const map = await copy(client, rest.map((r) => r.place.uid), to.path);
       if (map) for (const r of rest) { const uid = map.get(r.place.uid); if (uid) at.set(r.id, uid); }
       else for (const [k, uid] of await copies(client, to, rest)) at.set(k, uid);
@@ -527,6 +533,18 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
       await leave(id, state);
       for (const { n, text } of state.notes.values()) ctx.emit('toast', { text: text(n) });
       state.notes.clear();
+    },
+    /** After looking around: which of the messages that had to wait for that are in a new place now? Their wishes need not wait any longer. True when there are some. */
+    async found(id, state) {
+      if (!state.astray.size) return false;
+      const rows = await book.rows(id), where = await placesOf([...state.astray.keys()]);
+      let any = false;
+      for (const [message, spot] of [...state.astray]) {
+        const here = where.get(message).filter((p) => p.account === id);
+        if (!here.length || here.some((p) => spotOf(p, rows.find((r) => r.id === p.folder)) === spot)) continue;
+        state.astray.delete(message); state.skip.delete(message); any = true;
+      }
+      return any;
     },
     /** When the next deletion may be carried out, or null. */
     async due(id) { return (await db.get('SELECT MIN(wait) AS at FROM messages WHERE dirty > 0 AND account = ? AND wait > ?', [id, Date.now()]))?.at ?? null; },

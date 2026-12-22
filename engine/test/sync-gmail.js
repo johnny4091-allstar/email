@@ -61,6 +61,8 @@ export async function fakeGmail({ user = 'me@gmail.test', pass = 'app-password-1
   g.subject = (m) => /^Subject: (.*)$/m.exec(m.raw)[1].trim();
   g.find = (subject) => g.messages.filter((m) => g.subject(m) === subject);
   g.change = (m, fn) => { fn(m); touch(m); g.settle(); };
+  /** The person renames (or, without `to`, deletes) a label at Gmail. The messages themselves are not marked as changed. */
+  g.relabel = (from, to) => { for (const m of g.messages) if (m.labels.delete(from) && to) m.labels.add(to); g.labels = g.labels.filter((l) => l !== from); g.boxes.delete(from); if (to) g.label(to); g.settle(); };
   g.place = (m, path, from) => { // what moving or copying into `path` means
     if (path === g.trash) { m.at = 'trash'; m.labels.delete('\\Inbox'); } else if (path === g.spam) { m.at = 'spam'; m.labels.delete('\\Inbox'); } else { m.at = 'all'; const l = own(path); if (l) m.labels.add(l); if (from && own(from) && own(from) !== l) m.labels.delete(own(from)); }
     touch(m);
@@ -76,7 +78,7 @@ export async function fakeGmail({ user = 'me@gmail.test', pass = 'app-password-1
   /** Gmail's own search words, as far as the app uses them. */
   const words = (m, q) => (q.match(/-?(?:[a-z]+:)?"[^"]*"|\S+/g) || []).every((w) => {
     const no = w[0] === '-', x = no ? w.slice(1) : w;
-    const yes = x === 'in:inbox' ? m.labels.has('\\Inbox') : x === 'in:sent' ? m.labels.has('\\Sent') : x === 'in:drafts' ? m.labels.has('\\Drafts') : x === 'has:nouserlabels' ? ![...m.labels].some((l) => !l.startsWith('\\')) : m.raw.toLowerCase().includes(x.replace(/"/g, '').toLowerCase());
+    const yes = x === 'in:inbox' ? m.labels.has('\\Inbox') : x === 'in:sent' ? m.labels.has('\\Sent') : x === 'in:drafts' ? m.labels.has('\\Drafts') : x.startsWith('label:') ? m.labels.has(x.slice(6).replace(/"/g, '')) : x === 'has:nouserlabels' ? ![...m.labels].some((l) => !l.startsWith('\\')) : m.raw.toLowerCase().includes(x.replace(/"/g, '').toLowerCase());
     return no ? !yes : yes;
   });
   function matches(args, x, last) {

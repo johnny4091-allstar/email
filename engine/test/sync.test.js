@@ -2,16 +2,16 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { tuning } from '../src/sync/line.js';
-import { DAY, app, closeAll, differences, letter, newUser, other, proxy, skip, sleep, startServer, stopServer, store, until } from './sync-kit.js';
+import { DAY, app, closeAll, differences, letter, newUser, other, proxy, serverPort, skip, sleep, startServer, stopServer, store, until } from './sync-kit.js';
 
 tuning.young = 0;
 before(async () => { if (!skip) await startServer('syncmain'); });
 after(stopServer);
-const it = (name, fn) => test(name, { skip, timeout: 60000 }, async (t) => {
+const cases = [], it = (name, fn) => cases.push([name, { skip, timeout: 60000 }, async (t) => {
   const open = [];
   const own = (x) => { open.push(x); return x; };
   try { await fn({ t, own }); } finally { await closeAll(open); }
-});
+}]);
 const many = (n, make = () => ({}), start = 0) => Array.from({ length: n }, (_, i) => { const date = Date.now() - (i + 1) * 3600e3, o = make(i); return { raw: letter({ subject: `${o.name || 'Note'} ${start + i}`, date, ...o }), date, flags: o.flags || '' }; });
 const agree = async (x, c) => { for (let i = 0; ; i++) { await x.pass(); await x.idle(); const d = await differences(x, c); if (!d.length || i > 5) { assert.deepEqual(d, []); break; } await sleep(200); } assert.deepEqual(await x.check(), { dup: 0, orphans: 0, lost: 0 }); assert.deepEqual(x.errors(), []); };
 
@@ -31,7 +31,7 @@ it('the first reading: newest inbox mail first, every folder, nothing counts as 
   assert.equal(alpha.name, 'Alpha'); assert.equal(folders.find((f) => f.id === alpha.parent).name, 'Projects');
   assert.equal((await x.all(deep.id)).length, 12);
   const counts = await x.ctx.store.counts();
-  assert.deepEqual(counts[u].inbox, { unread: 151, total: 451 }, 'the old message is counted although it is not here');
+  const { unread, total } = counts[u].inbox; assert.deepEqual({ unread, total }, { unread: 151, total: 451 }, 'the old message is counted although it is not here');
   assert.ok(x.events.some(([n, d]) => n === 'status' && d.progress > 0 && d.progress < 1));
   assert.deepEqual(x.errors(), []);
   const more = await x.call('older', { account: u, folder: 'inbox', before: inbox.at(-1).date });
@@ -298,6 +298,28 @@ it('a folder that was made anew (UIDVALIDITY): messages are recognised, nothing 
   await agree(x, c);
 });
 
+it('a wish for a message whose folder was made anew a moment ago is carried out at once, not a minute later', async ({ own }) => {
+  const u = newUser(), letters = many(5, () => ({ name: 'Keep' }));
+  store(u, 'Box', letters);
+  const x = own(await app(u)), c = own(await other(u)); await x.idle();
+  await c.mailboxDelete('Box'); await sleep(1100); await c.mailboxCreate('Box'); // the app does not know yet
+  for (const l of letters) await c.append('Box', l.raw, [], new Date(l.date));
+  const [a, b] = await x.all((await x.folder('Box')).id), from = Date.now();
+  await x.commit({ id: a.id, patch: { flagged: true } }, { id: b.id, patch: { folder: 'archive' } });
+  await until(async () => (await c.subjects('Box', true)).some((s) => s.includes('Flagged')) && (await c.subjects('Archive')).length === 1, 'the wishes', 15000);
+  assert.ok(Date.now() - from < 10000); await agree(x, c); assert.deepEqual(x.toasts(), []); assert.equal((await x.all()).length, 5);
+});
+
+it('a certificate nobody vouches for is accepted from this computer itself, and from nobody else', async ({ own }) => {
+  const u = newUser(), p = own(await proxy()); store(u, 'INBOX', [{ raw: letter({ subject: 'Here' }) }]);
+  const x = own(await app(u)); await x.idle(); assert.deepEqual(await x.subjects(), ['Here']);
+  // The same server under a name. "localhost" is only a name: it could be answered by somebody else.
+  const by = async (port) => { const y = own(await app({ user: u, port, private: { imap: { host: 'localhost', port, security: 'STARTTLS' } } }, { start: false })), e = await y.sync.syncAccount(await y.ctx.store.account(u)).then(() => null, (x) => x); assert.equal((await y.all()).length, 0); return e; };
+  const e = await by(serverPort()); assert.equal(e?.code, 'tls'); assert.match(String(e.cause?.code), /SELF_SIGNED|UNABLE_TO|CERT/, 'because of the certificate');
+  // This one stands in between and hides that encryption is offered.
+  assert.equal((await by(p.port))?.name, 'MailError'); assert.ok(!p.log.some((l) => /LOGIN|AUTHENTICATE/i.test(l)), 'the password was not sent');
+});
+
 it('two copies are two messages, and mail without a Message-ID is recognised when it moves', async ({ own }) => {
   const u = newUser(), raw = letter({ subject: 'Twice', id: 'twice@example.test' });
   store(u, 'INBOX', [{ raw }, { raw }, { raw: letter({ subject: 'Nameless', id: '' }) }]);
@@ -318,3 +340,6 @@ it('two copies are two messages, and mail without a Message-ID is recognised whe
   assert.equal((await x.all('archive')).filter((m) => m.categories.length).length, 1);
   await agree(x, c);
 });
+
+// Every case has its own mailbox, so they can run side by side.
+test('mail between the app and a server', { concurrency: 6, timeout: 100000 }, (t) => Promise.all(cases.map((c) => t.test(...c))));

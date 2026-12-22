@@ -30,11 +30,12 @@ export function arrange(listed, { gmail = false, prefix = '' } = {}) {
   const taken = new Set();
   for (const f of list) {
     const fl = flags(f), special = String(f.specialUse || '').toLowerCase(), noselect = fl.has('\\noselect') || fl.has('\\nonexistent');
+    const guessed = String(f.specialUseSource || '').startsWith('name'); // 'name' or 'name-guess'
     let role = f.path.toUpperCase() === 'INBOX' ? 'inbox' : ROLE[special];
     // A guess from the name counts only near the top: "Projects/Archive" is somebody's own folder.
-    if (role && role !== 'inbox' && f.specialUseSource === 'name' && !top(f)) role = undefined;
+    if (role && role !== 'inbox' && guessed && !top(f)) role = undefined;
     if (role && (noselect || taken.has(role))) role = undefined;
-    const mirror = !role && MIRRORS.some((x) => fl.has(x) || (x === special && f.specialUseSource !== 'name')); // a folder that is only called "Starred" is a real one
+    const mirror = !role && MIRRORS.some((x) => fl.has(x) || (x === special && !guessed)); // a folder that is only called "Starred" is a real one
     if (all && f === all) role = 'archive'; else if (all && role === 'archive') role = undefined;
     if (mirror && f !== all) continue;
     if (role) taken.add(role);
@@ -42,7 +43,7 @@ export function arrange(listed, { gmail = false, prefix = '' } = {}) {
   }
   // Containers without a folder of the person's own inside say nothing ("[Gmail]").
   const needed = new Set();
-  for (const f of out) if (!f.noselect && !f.role) for (let up = f.parent; up; up = paths.get(up)?.parentPath) needed.add(up);
+  for (const f of out) if (!f.noselect && !f.role) for (let up = f.parent; up && !needed.has(up); up = paths.get(up)?.parentPath) needed.add(up);
   return out.filter((f) => !f.noselect || needed.has(f.path));
 }
 
@@ -54,7 +55,11 @@ export function createBook(db) {
   const accounts = new Map();
   const book = {
     async rows(account) {
-      if (!accounts.has(account)) accounts.set(account, db.all('SELECT * FROM folders WHERE account = ? ORDER BY id', [account]).then((list) => list.map((r) => ({ ...r, extra: r.json ? JSON.parse(r.json) : {} }))));
+      if (!accounts.has(account)) {
+        const reading = db.all('SELECT * FROM folders WHERE account = ? ORDER BY id', [account]).then((list) => list.map((r) => ({ ...r, extra: r.json ? JSON.parse(r.json) : {} })));
+        accounts.set(account, reading);
+        reading.catch(() => { if (accounts.get(account) === reading) accounts.delete(account); }); // the next question reads again
+      }
       return accounts.get(account);
     },
     async byUi(account, ui) { return (await book.rows(account)).find((r) => r.ui === ui); },
@@ -133,7 +138,7 @@ export function createFolders(ctx, { book, change }) {
         const parentUi = byPath.get(f.parent)?.ui, wish = !f.role && wishes.find((w) => w.name === f.name && (w.parent || undefined) === (entry.has(parentUi) ? parentUi : undefined) && !rows.some((r) => r.ui === w.id));
         const ui = f.role || wish?.id || newId('f');
         const row = await book.add(account.id, { path: f.path, ui, role: f.role, name: f.name, extra: { added: Date.now() } });
-        row.fresh = true;
+        row.fresh = true; row.isNew = f.virtual && !f.role;
         byPath.set(f.path, row);
       }
       // Roles first: who holds an id has to let go before another folder can take it.

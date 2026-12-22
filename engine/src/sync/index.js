@@ -29,7 +29,7 @@ export function createSync(ctx) {
 
   function wake(id) {
     const k = keeper(id);
-    k.live = live && !stopped;
+    k.live = k.line.keep = live && !stopped;
     return k;
   }
 

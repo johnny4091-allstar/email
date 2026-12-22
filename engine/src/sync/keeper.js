@@ -62,7 +62,9 @@ export class Keeper {
     const refused = await this.run(async (client) => {
       await folders.refresh(client, account);
       const out = await folders.push(client, id, { toTrash: (row) => push.empty(client, id, row, state) });
-      await pull.countViews(id, await this.kit.book.rows(id));
+      const rows = await this.kit.book.rows(id), added = rows.filter((r) => r.isNew);
+      await pull.regroup(client, id, added.map((r) => r.path)); added.forEach((r) => { r.isNew = false; });
+      await pull.countViews(id, rows);
       return out;
     }, { again: true });
     for (const text of refused) ctx.emit('toast', { text });
@@ -76,6 +78,7 @@ export class Keeper {
     for (const row of due) await this.look(row, { deep: compare });
     if (compare) this.deepAt = Date.now();
     await this.settle(missing);
+    if (await push.found(id, state)) this.kick('push', 100);
     if (rows.some((r) => r.extra.gone)) this.kick('full', tuning.grace + 1000);
     if (this.live) { this.kick('full', (this.hears ? 5 : 2) * MINUTE * (0.85 + Math.random() * 0.3)); this.listen(); this.fill(); }
   }
@@ -146,7 +149,7 @@ export class Keeper {
     await push.work(id, state);
     if (state.folders) this.kick('full', 500); else if (state.look.size) this.kick('peek', 300);
     const at = await push.due(id), waiting = [...state.skip.values()].filter((t) => t > Date.now());
-    for (const [k, t] of state.skip) if (t <= Date.now()) state.skip.delete(k);
+    for (const [k, t] of state.skip) if (t <= Date.now()) { state.skip.delete(k); state.astray.delete(k); }
     if (at || waiting.length) this.kick('push', Math.max(200, Math.min(at || Infinity, ...waiting) - Date.now() + 100));
   }
   /** Something happened in the inbox, or in folders we changed ourselves. */
@@ -155,6 +158,7 @@ export class Keeper {
       if (!this.healed) return this.everything();
       const rows = [...this.state.look];
       for (const row of rows) await this.look(row);
+      if (await this.kit.push.found(this.id, this.state)) this.kick('push', 100);
       if ((await this.kit.pull.limbo(this.id)).size) this.kick('full', 700);
     });
   }

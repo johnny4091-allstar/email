@@ -13,7 +13,8 @@ export function routeMail(ctx, imap, graph) {
   return {
     append: (account, ...rest) => forAccount(account).append(account, ...rest),
     find: (account, ...rest) => forAccount(account).find(account, ...rest),
-    syncAccount: (account, ...rest) => forAccount(account).syncAccount(account, ...rest),
+    /** The outbox looks at accounts by itself, and may still wait for its turn when one is removed. */
+    syncAccount: async (account, ...rest) => { if (await ctx.store.account(account.id)) return forAccount(account).syncAccount(account, ...rest); },
     removeAccount: (account) => forAccount(account).removeAccount?.(account),
     raw: async (id, ...rest) => (await forMessage(id)).raw(id, ...rest),
     part: async (id, ...rest) => (await forMessage(id)).part(id, ...rest),

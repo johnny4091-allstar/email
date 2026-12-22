@@ -27,13 +27,15 @@ typealias Answer = (Any?, Throwable?) -> Unit
 
 /**
  * Signing in on the provider's own page, in the phone's browser and never in our WebView. The page comes back through `Door`.
- * Android may stop the app meanwhile: what was asked is kept, and the answer then reaches a new engine as `signed-in`.
+ * Android may stop the app meanwhile, or only the engine or the screen: then nobody waits any more, and the address goes to
+ * the engine as `signed-in`. It holds a code that opens the mailbox, so it is never logged.
  * Main thread only.
  */
-class SignIn(private val app: App) {
-    private class Waiting(val redirect: String, val answer: Answer, val tab: Boolean) { var left = false }
+class SignIn(private val app: App, private val engine: () -> Engine = { app.engine }) {
+    private class Waiting(val answer: Answer, val tab: Boolean, val pair: Any?) { var left = false }
     private var waiting: Waiting? = null
     private val late = Runnable { finish(null, Trouble("timeout", "Signing in took too long. Please try again.")) }
+    private val closed = Runnable { cancel() }
 
     /** msauth://<package>/<hash of the signing certificate>, as Microsoft writes it for Android; for all others a scheme only this app has. */
     fun redirectFor(provider: String): String = if (provider == "microsoft") "msauth://${app.packageName}/${Uri.encode(hash())}" else "${app.packageName}:/oauth/${provider.filter { it.isLetterOrDigit() }.lowercase()}"
@@ -44,12 +46,12 @@ class SignIn(private val app: App) {
         return Base64.encodeToString(MessageDigest.getInstance("SHA-1").digest(first.toByteArray()), Base64.NO_WRAP)
     }
 
-    fun start(screen: MainActivity, url: String, redirect: String, answer: Answer) {
+    fun start(screen: Activity, url: String, redirect: String, answer: Answer) {
         finish(null, Trouble("cancelled", "Signing in was started again."))
         val page = Uri.parse(url)
         if (page.scheme != "https" || page.host.isNullOrEmpty()) return answer(null, Trouble("refused", "This address does not use a secure connection."))
         val tab = CustomTabsClient.getPackageName(app, null) != null
-        waiting = Waiting(redirect, answer, tab)
+        waiting = Waiting(answer, tab, engine().pair())
         app.prefs.edit().putString(ASKED, redirect).putLong(SINCE, System.currentTimeMillis()).commit() // now, not later: the app may be stopped any moment
         app.main.postDelayed(late, TIME)
         try { CustomTabsIntent.Builder().setShowTitle(true).setShareState(CustomTabsIntent.SHARE_STATE_OFF).build().launchUrl(screen, page) }
@@ -59,22 +61,29 @@ class SignIn(private val app: App) {
 
     /** The browser came back with an address. Whether it is the right answer is for the engine to check (`state`). */
     fun returned(url: Uri) {
-        val asked = app.prefs.getString(ASKED, null); val since = app.prefs.getLong(SINCE, 0)
-        if (asked == null || !matches(url, Uri.parse(asked)) || System.currentTimeMillis() - since !in 0..TIME) return app.log("warn", "sign-in: an answer nobody asked for")
-        if (waiting != null) return finish(url.toString(), null)
-        forget()
-        app.engine.forFace("signed-in", mapOf("url" to url.toString()))
+        val asked = app.prefs.getString(ASKED, null); val age = System.currentTimeMillis() - app.prefs.getLong(SINCE, 0)
+        if (asked == null || !matches(url, Uri.parse(asked)) || age !in 0..HEARD) return app.log("warn", "sign-in: an answer nobody asked for")
+        val w = waiting
+        if (w?.pair != null && w.pair == engine().pair()) return finish(url.toString(), null)
+        // Not forgotten here: any app can send such an address, and the right one must still get through after a forged one.
+        rest()
+        engine().forFace("signed-in", mapOf("url" to url.toString()))
     }
 
-    /** Back in the app without an answer: the page was closed. A short wait, because the answer and the app may come in either order. */
-    fun paused() { waiting?.left = true }
-    fun resumed() { val w = waiting ?: return; if (w.left && w.tab) app.main.postDelayed({ if (waiting === w) cancel() }, 1500) }
+    /**
+     * Back in the app without an answer. Our tab was closed then: only a short wait, because the answer and the app may come in either order.
+     * From a whole browser the person may come back just for a look, so there the app has to stay in front for a minute.
+     */
+    fun resumed() { val w = waiting ?: return; if (w.left) app.main.postDelayed(closed, if (w.tab) 1500 else 60_000) }
+    fun paused() { app.main.removeCallbacks(closed); waiting?.left = true }
 
-    private fun finish(url: String?, e: Throwable?) { val w = waiting ?: return; waiting = null; app.main.removeCallbacks(late); forget(); w.answer(url, e) }
+    private fun finish(url: String?, e: Throwable?) { val w = waiting ?: return; rest(); forget(); w.answer(url, e) }
+    private fun rest() { waiting = null; app.main.removeCallbacks(late); app.main.removeCallbacks(closed) }
     private fun forget() = app.prefs.edit().remove(ASKED).remove(SINCE).apply()
 
     companion object {
         private const val ASKED = "sign-in"; private const val SINCE = "sign-in-since"; private const val TIME = 10 * 60_000L
+        private const val HEARD = 60 * 60_000L // an answer that comes too late still reaches the engine, which says so in words
         fun matches(url: Uri, asked: Uri) = url.scheme.equals(asked.scheme, true) && url.host.orEmpty().equals(asked.host.orEmpty(), true) && url.path.orEmpty() == asked.path.orEmpty()
     }
 }

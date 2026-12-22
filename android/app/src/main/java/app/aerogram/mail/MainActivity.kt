@@ -156,7 +156,7 @@ class MainActivity : ComponentActivity(), Face {
         Pages.set(v, Pages.UI, "ui", "interface") {
             onLink = { PhoneJobs.browse(app, it.toString()) }
             onLoaded = { loaded = true }
-            onGone = { gone, _ -> app.log("error", "interface stopped"); if (gone === view) { root.removeView(gone); gone.destroy(); view = null; if (!isDestroyed) open() } }
+            onGone = { gone, _ -> app.log("error", "interface stopped"); if (gone === view) { root.removeView(gone); gone.destroy(); view = null; app.engine.quiet(this@MainActivity); if (!isDestroyed) open() } }
         }
         v.settings.textZoom = (resources.configuration.fontScale * 100).toInt()
         v.setBackgroundColor(Color.TRANSPARENT) // the night of the window shows until the page has drawn its own

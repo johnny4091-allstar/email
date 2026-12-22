@@ -1,7 +1,7 @@
 // Focused or Other, and the tab of a message: Primary, Social, Promotions or Updates. Decided from the headers, from what
 // the provider says, and from the people the person knows. Also what arrivals.js and search.js share: reading headers,
 // comparing text, and hearing about every change.
-import { PROVIDERS } from '../../js/data/providers.js';
+import { ALL_PROVIDERS } from '../../js/data/providers.js';
 import { lower } from './util.js';
 
 // Letters with two forms that the index does not tell apart: the micro sign, the final sigma, …
@@ -58,7 +58,7 @@ const ROBOT = /^(mailer-?daemon|postmaster|bounces?|daemon|root|cron|www-data|au
 const MARKETING = /^(news|newsletters?|marketing|promo(tions?|s)?|offers?|deals?|sales?|campaigns?|specials?|rewards|e?mailings?|emails?|nieuwsbrief|angebote?|ofertas?|offres?)([._+-]|$)/;
 const SOCIAL = ['facebook.com', 'facebookmail.com', 'instagram.com', 'linkedin.com', 'twitter.com', 'x.com', 'pinterest.com', 'reddit.com', 'redditmail.com', 'tiktok.com', 'snapchat.com', 'discord.com', 'discordapp.com', 'meetup.com',
   'nextdoor.com', 'quora.com', 'tumblr.com', 'vk.com', 'xing.com', 'strava.com', 'mastodon.social', 'bsky.app', 'threads.net', 'youtube.com', 'twitch.tv', 'whatsapp.com', 'telegram.org', 'couchsurfing.com', 'badoo.com', 'tinder.com', 'hinge.co', 'bumble.com'];
-const SHARED_DOMAINS = new Set(PROVIDERS.flatMap((p) => p.domains || []));
+const SHARED_DOMAINS = new Set(ALL_PROVIDERS.flatMap((p) => p.domains || []));
 
 const localPart = (email) => lower(email).split('@')[0];
 const domainOf = (email) => lower(email).split('@')[1] || '';
@@ -125,4 +125,4 @@ export function classify(m, who) {
 }
 
 /** Domains that belong to one organisation, not to a mail service everybody uses. */
-export const ownDomains = (accounts) => new Set(accounts.map((a) => domainOf(a.email)).filter((d) => d && !SHARED_DOMAINS.has(d) && !PROVIDERS.some((p) => p.regional?.test(d))));
+export const ownDomains = (accounts) => new Set(accounts.map((a) => domainOf(a.email)).filter((d) => d && !SHARED_DOMAINS.has(d) && !ALL_PROVIDERS.some((p) => p.regional?.test(d))));

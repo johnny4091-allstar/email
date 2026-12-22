@@ -37,9 +37,16 @@ export const serviceOf = (provider) => OF_PROVIDER[provider] || null;
 export const serviceName = (service) => SERVICES[service]?.name || 'the provider';
 
 const LONGEST = 10 * 60 * 1000; // the time a person gets on the provider's page
+const NOTE = 'sign-in'; // in host.secrets: the sign-in that waits for the browser. Android may stop the app meanwhile
 const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 const random = (n) => b64url(crypto.getRandomValues(new Uint8Array(n)));
 const sha256 = async (text) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+/** Looks at every character, so the time it takes says nothing about where the first difference is. */
+function sameText(a, b) {
+  let other = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) other |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return !other;
+}
 /** The claims of an id token. It came straight from the provider over TLS, so its signature needs no second check. */
 export function claimsOf(token) {
   try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0)))) || {}; } catch { return {}; }
@@ -81,7 +88,7 @@ export function oauthProblem(service, { error = '', error_description: text = ''
   return authError('server', 'answer', `${name} did not answer as expected. It will be tried again.`, { retry: true });
 }
 
-export function createOAuth({ host }) {
+export function createOAuth({ host, lock, log }) {
   const running = new Set(); // sign-ins that wait for the person
   let last = Promise.resolve(); // the end of the sign-in before
   const query = (o) => new URLSearchParams(o).toString().replaceAll('+', '%20');
@@ -95,6 +102,7 @@ export function createOAuth({ host }) {
     // With other endpoints only what they name exists, so a test never reaches the real service.
     return { ...plan, service, onPhone, clientId: id.clientId, clientSecret: id.clientSecret || '', endpoints: given.endpoints || plan.endpoints, test: !!given.endpoints };
   }
+  const whoFor = (plan, wants) => (plan.separate && wants.includes('mail') ? [] : plan.who);
   const scopesFor = (plan, wants) => [...new Set([...(plan.always || []), ...wants])].flatMap((w) => plan.ask[w] || []);
   /** What the person really allowed: { mail, calendar, contacts, settings }. */
   function granted(plan, scope, asked) {
@@ -120,35 +128,83 @@ export function createOAuth({ host }) {
 
   const cancelled = () => authError('cancelled', 'cancelled', 'Signing in was stopped.');
   const late = () => authError('timeout', 'late', 'Signing in took too long. Please try again.');
+  const unknown = (service) => authError('unsupported', 'app', `This version of the app cannot sign in with ${serviceName(service)}.`);
+  const foreign = () => authError('refused', 'state', 'The answer from the browser did not belong to this sign-in, so it was not used. Please try again.');
 
-  async function inBrowser(plan, { wants, email, choose, me }) {
-    const redirect = String(await host.redirectFor(plan.service)), state = random(32), nonce = random(16), verifier = random(48);
-    const asked = scopesFor(plan, wants), who = plan.separate && wants.includes('mail') ? [] : plan.who;
+  // --- the note about the sign-in that waits: with it an app that was started again can go on ---
+  const noted = (job) => lock(`secrets:${NOTE}`, job);
+  const readNote = async () => { const text = await host.secrets.get(NOTE); try { const n = JSON.parse(text); return n?.state ? n : null; } catch { return null; } };
+  const inTime = ({ started }) => { const age = Date.now() - started; return age >= 0 && age < LONGEST; };
+  // Without the note signing in still works, as long as the app lives.
+  const write = (asked) => noted(() => host.secrets.set(NOTE, JSON.stringify(asked))).catch(() => log('warn', 'sign-in: could not be noted'));
+  const forget = () => noted(() => host.secrets.remove(NOTE)).catch(() => log('warn', 'sign-in: the note could not be removed'));
+  /** The sign-in an address belongs to. Its note goes before the code is used, so it is used once. Any other address changes nothing. */
+  const claim = (back) => noted(async () => {
+    const asked = await readNote();
+    if (!asked) throw authError('refused', 'state', 'This sign-in has already ended, so the answer from the browser was not used. Please sign in again.');
+    const answer = answerTo(asked, back);
+    await host.secrets.remove(NOTE);
+    if (!inTime(asked)) throw late();
+    return { asked, answer };
+  });
+  /** What the browser brought back, when it is the answer to `asked`. */
+  function answerTo({ redirect, state }, back) {
+    const bare = (a) => decodeURIComponent(a.split(/[?#]/)[0]).replace(/\/+$/, '').toLowerCase();
+    let answer = null;
+    try { if (bare(String(back)) === bare(redirect)) answer = new URL(String(back)).searchParams; } catch { /* not an address */ }
+    if (!answer || !sameText(answer.get('state') || '', state)) throw foreign();
+    return answer;
+  }
+
+  /** One sign-in at a time, for there is one browser to come back from. */
+  async function alone(work) {
+    stopAll();
+    const before = last, me = {};
+    let finished;
+    last = new Promise((done) => { finished = done; });
+    const stopped = new Promise((_, reject) => { me.stop = reject; me.timer = setTimeout(() => reject(late()), LONGEST); me.timer.unref?.(); });
+    stopped.catch(() => {});
+    running.add(me);
+    try {
+      await Promise.race([before, stopped]);
+      return await Promise.race([work(me), stopped]);
+    } catch (e) {
+      await before;
+      try { await host.cancelSignIn?.(); } catch { /* nothing was waiting */ }
+      throw e;
+    } finally { clearTimeout(me.timer); running.delete(me); await forget(); finished(); }
+  }
+  function stopAll() { const had = running.size > 0; for (const r of [...running]) r.stop(cancelled()); return had; }
+
+  async function inBrowser(plan, job, { choose }, me) {
+    const { wants, email } = job, redirect = String(await host.redirectFor(plan.service)), who = whoFor(plan, wants);
+    const asked = { ...job, redirect, state: random(32), nonce: random(16), verifier: random(48), started: Date.now() };
     const url = `${plan.endpoints.authorize}?${query({
-      client_id: plan.clientId, redirect_uri: redirect, response_type: 'code', scope: [...who, ...asked].join(' '), state, ...(who.includes('openid') && { nonce }),
-      code_challenge: b64url(await sha256(verifier)), code_challenge_method: 'S256', ...plan.params, ...(choose && { prompt: 'select_account' }), ...(email && { login_hint: email }),
+      client_id: plan.clientId, redirect_uri: redirect, response_type: 'code', scope: [...who, ...scopesFor(plan, wants)].join(' '), state: asked.state, ...(who.includes('openid') && { nonce: asked.nonce }),
+      code_challenge: b64url(await sha256(asked.verifier)), code_challenge_method: 'S256', ...plan.params, ...(choose && { prompt: 'select_account' }), ...(email && { login_hint: email }),
     })}`;
+    if (running.has(me)) await write(asked);
     if (!running.has(me)) throw cancelled(); // stopped meanwhile: the browser belongs to someone else now
     let back;
     try { back = await host.signIn(url, redirect); } catch (e) { throw e instanceof MailError ? e : authError('unsupported', 'browser', 'The sign-in page could not be opened in your browser. Please try again.', { cause: e }); }
     if (!back) throw cancelled();
-    const answer = read(back, redirect);
-    if (!answer || answer.get('state') !== state) throw authError('refused', 'state', 'The answer from the browser did not belong to this sign-in, so it was not used. Please try again.');
-    const link = adminLink(plan, redirect);
+    const answer = answerTo(asked, back);
+    await forget();
+    return redeem(plan, asked, answer);
+  }
+  /** Turn the answer of the browser into tokens. */
+  async function redeem(plan, { wants, email, redirect, nonce, verifier }, answer) {
+    const asked = scopesFor(plan, wants), link = adminLink(plan, redirect);
     if (answer.has('error')) throw oauthProblem(plan.service, Object.fromEntries(answer), { email, adminLink: link });
     if (!answer.get('code')) throw authError('server', 'answer', `${plan.name} did not complete the sign-in. Please try again.`);
     const { status, data } = await askJson(host, plan.endpoints.token, { method: 'POST', form: {
-      grant_type: 'authorization_code', code: answer.get('code'), redirect_uri: redirect, client_id: plan.clientId, code_verifier: verifier, ...(plan.clientSecret && { client_secret: plan.clientSecret }), ...(plan.service === 'microsoft' && { scope: [...who, ...asked].join(' ') }),
+      grant_type: 'authorization_code', code: answer.get('code'), redirect_uri: redirect, client_id: plan.clientId, code_verifier: verifier, ...(plan.clientSecret && { client_secret: plan.clientSecret }),
+      ...(plan.service === 'microsoft' && { scope: [...whoFor(plan, wants), ...asked].join(' ') }),
     } });
     if (status !== 200) throw oauthProblem(plan.service, data || { error: status >= 500 || status === 429 ? 'server_error' : '' }, { email, adminLink: link });
     const claims = claimsOf(String(data?.id_token || ''));
-    if ((claims.nonce && claims.nonce !== nonce) || (claims.aud && ![claims.aud].flat().includes(plan.clientId))) throw authError('refused', 'state', 'The answer from the browser did not belong to this sign-in, so it was not used. Please try again.');
+    if ((claims.nonce && claims.nonce !== nonce) || (claims.aud && ![claims.aud].flat().includes(plan.clientId))) throw foreign();
     return { tokens: tokenSet(plan, data, { asked }), claims };
-  }
-  /** The parameters of the address the browser came back to, or null when it is not our own. */
-  function read(back, redirect) {
-    const bare = (a) => decodeURIComponent(a.split(/[?#]/)[0]).replace(/\/+$/, '').toLowerCase();
-    try { return bare(String(back)) === bare(redirect) ? new URL(String(back)).searchParams : null; } catch { return null; }
   }
   async function onPhone(plan, { wants, email, ask, drop }) {
     const asked = scopesFor(plan, wants);
@@ -168,35 +224,30 @@ export function createOAuth({ host }) {
   return {
     client,
     /**
-     * Ask the person to sign in. wants: ['mail'] | ['calendar', 'contacts'] | ['settings'].
+     * Ask the person to sign in. job: { service, wants: ['mail'] | ['calendar', 'contacts'] | ['settings'], email, … },
+     * whatever else the caller needs to go on is kept with it and comes back in the result.
      * choose: let the provider ask which account, for a new account.
-     * -> { tokens, claims }
+     * -> { job, tokens, claims }
      */
-    async signIn(service, { wants = ['mail'], email = '', choose = false } = {}) {
-      const plan = client(service);
-      if (!plan) throw authError('unsupported', 'app', `This version of the app cannot sign in with ${serviceName(service)}.`);
-      this.cancel(); // one at a time: there is one browser to come back from
-      const before = last, me = {};
-      let finished;
-      last = new Promise((done) => { finished = done; });
-      const stopped = new Promise((_, reject) => { me.stop = reject; me.timer = setTimeout(() => reject(late()), LONGEST); });
-      stopped.catch(() => {});
-      running.add(me);
-      try {
-        await Promise.race([before, stopped]);
-        return await Promise.race([plan.onPhone ? onPhone(plan, { wants, email, ask: true }) : inBrowser(plan, { wants, email, choose, me }), stopped]);
-      } catch (e) {
-        await before;
-        try { await host.cancelSignIn?.(); } catch { /* nothing was waiting */ }
-        throw e;
-      } finally { clearTimeout(me.timer); running.delete(me); finished(); }
+    async signIn({ wants = ['mail'], email = '', ...rest }, { choose = false } = {}) {
+      const job = { ...rest, wants, email }, plan = client(job.service);
+      if (!plan) throw unknown(job.service);
+      return { job, ...(await alone((me) => (plan.onPhone ? onPhone(plan, { wants, email, ask: true }) : inBrowser(plan, job, { choose }, me)))) };
+    },
+    /** The browser came back to an app that knows of the sign-in only by its note. -> as `signIn` */
+    async finish(back) {
+      const { asked, answer } = await claim(back), { state: _s, nonce: _n, verifier: _v, ...job } = asked, plan = client(job.service);
+      if (!plan) throw unknown(job.service);
+      return { job, ...(await alone(() => redeem(plan, asked, answer))) };
     },
     /** Stop a sign-in that waits for the browser. What comes back later is not used. */
-    cancel() { const had = running.size > 0; for (const r of [...running]) r.stop(cancelled()); return had; },
+    cancel: stopAll,
+    /** The same for one that an earlier start of the app had begun. With `old`, only when its time is over. */
+    forget: ({ old = false } = {}) => (old ? noted(async () => { const n = await readNote(); if (!n || !inTime(n)) await host.secrets.remove(NOTE); }) : forget()),
     /** A new access token for a stored token set. Throws 'signin' when only the person can help. */
     async renew(set, email, { drop } = {}) {
       const plan = client(set.service);
-      if (!plan) throw authError('unsupported', 'app', `This version of the app cannot sign in with ${serviceName(set.service)}.`);
+      if (!plan) throw unknown(set.service);
       if (set.phone) return (await onPhone(plan, { wants: Object.keys(plan.ask).filter((k) => plan.ask[k].some((s) => set.asked.includes(s))), email, ask: false, drop })).tokens;
       if (!set.refresh) throw oauthProblem(set.service, { error: 'invalid_grant' }, { email, renewing: true });
       const { status, data } = await askJson(host, plan.endpoints.token, { method: 'POST', form: {

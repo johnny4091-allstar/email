@@ -106,6 +106,7 @@ test('the text of a message comes from the account that has it now, not from the
     "INSERT INTO places (folder, uid, message) VALUES (1, 1, 'here'), (1, 2, 'going'), (1, 3, 'both'), (2, 4, 'both'), (3, 1, 'new')");
   for (const id of ['here', 'going', 'new', 'both', 'lost', 'unknown']) await route.raw(id);
   await route.part('going', '1.2');
+  await route.syncAccount({ id: 'gone' }); // its side would fail on being asked: it has no such function here
   assert.deepEqual(asked, ['imap raw here', 'imap raw going', 'graph raw new', 'graph raw both', 'imap raw lost', 'imap raw unknown', 'imap part going 1.2']);
   await x.stop();
 });

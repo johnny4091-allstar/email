@@ -1,7 +1,7 @@
 // Search: Gmail and Outlook style operators over plain message objects. No DOM, so it can be unit tested.
 // from: to: cc: subject: in: label: (or category:) account: has:attachment|link|invite filename:
 // is:unread|read|flagged|starred|pinned|important|snoozed  before: after: on: (YYYY-MM-DD, today, yesterday)
-// older_than:7d newer_than:2w  "exact phrase"  -exclude  a OR b
+// older_than:7d newer_than:2w  larger:5mb smaller:500k (the whole message with its files)  "exact phrase"  -exclude  a OR b
 const DAY = 864e5;
 export const plain = (html = '') => String(html)
   .replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ')
@@ -12,7 +12,7 @@ const textCache = new WeakMap();
 /** The words of a message, or its first lines while the rest has not arrived. */
 export const bodyOf = (m) => { let t = textCache.get(m); if (t === undefined) textCache.set(m, t = m.html == null ? m.preview || '' : plain(m.html)); return t; };
 
-const KEYS = 'from|to|cc|subject|in|folder|label|category|account|filename|has|is|before|after|since|on|older_than|newer_than';
+const KEYS = 'from|to|cc|subject|in|folder|label|category|account|filename|has|is|before|after|since|on|older_than|newer_than|larger|smaller';
 const BARE = new RegExp(`^(?:${KEYS}):$`, 'i');
 
 export function parseQuery(q) {
@@ -46,6 +46,10 @@ const parseDay = (v, now) => {
   return m ? new Date(+m[1], +m[2] - 1, +(m[3] || 1)).getTime() : NaN;
 };
 const span = (v) => { const m = /^(\d+)([dwmy])$/.exec(v); return m ? m[1] * { d: 1, w: 7, m: 30, y: 365 }[m[2]] * DAY : NaN; };
+/** "5mb", "1.5 m", "500k" or plain bytes as a number, with the same units as the sizes on the screen. NaN for anything else. */
+export const bytesIn = (v) => { const m = /^(\d+(?:[.,]\d+)?)\s*([kmg]?)b?$/i.exec(v); return m ? +m[1].replace(',', '.') * 1024 ** ' kmg'.indexOf(m[2].toLowerCase() || ' ') : NaN; };
+/** Size in bytes. Mail from a server says how large it is; for mail written here its text and files count. */
+export const sizeOf = (m) => m.size ?? (m.html?.length || 0) + (m.attachments || []).reduce((n, a) => n + (a.size || 0), 0);
 const nextDay = (t) => { const d = new Date(t); d.setDate(d.getDate() + 1); return d.getTime(); };
 
 function test(m, t, ctx) {
@@ -74,6 +78,8 @@ function test(m, t, ctx) {
     case 'on': { const d = parseDay(v, now); return m.date >= d && m.date < nextDay(d); }
     case 'older_than': return m.date < now - span(v);
     case 'newer_than': return m.date >= now - span(v);
+    case 'larger': return sizeOf(m) > bytesIn(v);
+    case 'smaller': return sizeOf(m) < bytesIn(v);
     case null: return `${m.subject} ${people([m.from, ...(m.to || [])])} ${bodyOf(m)} ${(m.attachments || []).map((a) => a.name).join(' ')}`.toLowerCase().includes(v);
     default: return `${m.subject} ${bodyOf(m)}`.toLowerCase().includes(`${t.key}:${v}`); // e.g. a pasted "re:something"
   }
@@ -100,4 +106,6 @@ export const OPERATORS = [
   { op: 'after:', help: 'Since a date', eg: 'after:2026-01-15' },
   { op: 'before:', help: 'Until a date', eg: 'before:2026-02-01' },
   { op: 'newer_than:', help: 'Last days or weeks', eg: 'newer_than:7d' },
+  { op: 'larger:', help: 'More than this size', eg: 'larger:5mb' },
+  { op: 'smaller:', help: 'Less than this size', eg: 'smaller:500k' },
 ];

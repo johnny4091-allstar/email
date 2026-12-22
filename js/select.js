@@ -1,5 +1,5 @@
 // Read-only questions about the data: what is in a folder, how messages group into conversations, counts.
-import { matches, parseQuery } from './search.js';
+import { matches, parseQuery, sizeOf } from './search.js';
 
 export const ROLES = [
   { id: 'inbox', name: 'Inbox', icon: 'inbox' },
@@ -22,7 +22,7 @@ const HIDDEN = ['trash', 'junk', 'outbox'];
 
 export const customFolders = (state, accountId) => state.accounts.filter((a) => !accountId || accountId === 'all' || a.id === accountId).flatMap((a) => (a.folders || []).map((f) => ({ ...f, account: a.id })));
 export const folderAccount = (state, id) => state.accounts.find((a) => a.folders?.some((f) => f.id === id))?.id || null;
-export const folderName = (state, id) => ROLES.find((r) => r.id === id)?.name || customFolders(state).find((f) => f.id === id)?.name || (id === 'outbox' ? 'Sending' : 'Folder');
+export const folderName = (state, id) => ROLES.find((r) => r.id === id)?.name || customFolders(state).find((f) => f.id === id)?.name || (id === 'outbox' ? 'Outbox' : 'Folder');
 export const folderExists = (state, id) => id === 'outbox' || ROLES.some((r) => r.id === id) || !!folderAccount(state, id);
 /** Mail in a folder that its account does not have. No folder lists it, so it has to be put somewhere. */
 export function strays(state) {
@@ -98,8 +98,6 @@ export function threadMessages(state, thread, loc) {
   return (shown.length ? shown : [...all]).sort((a, b) => a.date - b.date);
 }
 
-/** Size in bytes. Mail from a server says how large it is; its text may not be here yet. */
-export const sizeOf = (m) => m.size ?? (m.html?.length || 0) + (m.attachments || []).reduce((n, a) => n + a.size, 0);
 const SORTS = {
   date: (c) => c.latest.date,
   from: (c) => (c.latest.from.name || c.latest.from.email).toLowerCase(),
@@ -110,8 +108,11 @@ let last = null;
 /** Conversation rows for the list pane, sorted, pinned first. With conversations switched off each message is its own row. */
 export function conversations(state, ui) {
   // The list, the command bar and the keyboard all ask for the same rows while the screen is drawn.
-  const key = [state.messages, state.accounts, state.categories, state.settings, ui.loc, ui.tab, ui.filter, ui.sort, ui.sortDir, ui.query, ui.found, ui.thread, ui.kept], now = Date.now();
-  if (!last || now - last.made > 1000 || now < last.made || last.key.some((x, i) => x !== key[i])) last = { key, made: now, rows: sorted(asRows(state, listMessages(state, ui)), ui) };
+  // What is open matters only where it could drop out of the list by being read or losing its flag, see keepRow.
+  const drops = ui.filter !== 'all' || !!ui.query.trim() || !!ui.loc.category || ['flagged', 'snoozed'].includes(ui.loc.folder);
+  const key = [state.messages, state.accounts, state.categories, state.settings, ui.loc, ui.tab, ui.filter, ui.sort, ui.sortDir, ui.query, ui.found, drops && ui.thread, drops && ui.kept], now = Date.now();
+  // They stay the same until something changes or a snooze ends; a search also knows words like "today".
+  if (!last || now >= last.until || now < last.made || last.key.some((x, i) => x !== key[i])) last = { key, made: now, until: Math.min(tallyOf(state).until, now + 60000), rows: sorted(asRows(state, listMessages(state, ui)), ui) };
   return last.rows;
 }
 function sorted(list, ui) {
@@ -145,11 +146,30 @@ export function asRows(state, messages) {
   });
 }
 
+// What the folder pane counts, for all folders in one pass: it is drawn on every change, and there can be hundreds of folders
+// and many thousands of messages. Counted again when the messages change or a snooze ends.
+const tallies = new WeakMap();
+function tallyOf(state) {
+  const now = Date.now(), known = tallies.get(state.messages);
+  if (known && now >= known.from && now < known.until) return known;
+  const t = { from: now, until: Infinity, at: new Map(), tabs: new Map() };
+  const add = (account, place, m, shown) => { for (const a of [account, 'all']) { const k = `${a}\n${place}`, x = t.at.get(k) || { unread: 0, all: 0, loaded: 0, loadedUnread: 0 }; t.at.set(k, x); if (shown) { x.all++; if (m.unread) x.unread++; } x.loaded++; if (m.unread) x.loadedUnread++; } };
+  for (const m of state.messages) {
+    const asleep = isSnoozed(m, now), hidden = HIDDEN.includes(m.folder);
+    if (asleep) t.until = Math.min(t.until, m.snoozedUntil);
+    add(m.account, m.folder, m, !asleep || hidden);
+    if (asleep && !hidden) add(m.account, 'snoozed', m, true);
+    if (!hidden) for (const c of new Set(m.categories || [])) add(m.account, `category ${c}`, m, true);
+  }
+  tallies.set(state.messages, t);
+  return t;
+}
+const NONE = { unread: 0, all: 0, loaded: 0, loadedUnread: 0 };
 /** Number shown beside a folder: unread mail, or everything waiting in Drafts, Scheduled and Snoozed. */
 export function badge(state, loc) {
   const all = ['drafts', 'scheduled', 'snoozed'].includes(loc.folder);
   if (['sent', 'trash', 'archive', 'flagged'].includes(loc.folder)) return 0;
-  const here = state.messages.filter((m) => inLoc(m, loc) && (all || m.unread)).length;
+  const here = (tallyOf(state).at.get(`${loc.account}\n${loc.category ? `category ${loc.category}` : loc.folder}`) || NONE)[all ? 'all' : 'unread'];
   return state.counts && !loc.category && loc.folder !== 'snoozed' ? here + beyond(state, loc, all ? 'total' : 'unread') : here;
 }
 /**
@@ -157,17 +177,25 @@ export function badge(state, loc) {
  * number follows at once; for the others the engine's own count arrives a moment later.
  */
 function beyond(state, loc, what) {
-  const loaded = new Map();
-  for (const m of state.messages) if (m.folder === loc.folder) { const n = loaded.get(m.account) || { unread: 0, total: 0 }; n.total++; if (m.unread) n.unread++; loaded.set(m.account, n); }
+  const { at } = tallyOf(state);
   return state.accounts.filter((a) => loc.account === 'all' || a.id === loc.account).reduce((sum, a) => {
-    const known = state.counts[a.id]?.[loc.folder], here = loaded.get(a.id) || { unread: 0, total: 0 };
-    return known && known.total > here.total ? sum + Math.max(0, known[what] - here[what]) : sum;
+    const known = state.counts[a.id]?.[loc.folder], here = at.get(`${a.id}\n${loc.folder}`) || NONE;
+    return known && known.total > here.loaded ? sum + Math.max(0, known[what] - (what === 'total' ? here.loaded : here.loadedUnread)) : sum;
   }, 0);
 }
-export const tabUnread = (state, ui, tab) => state.messages.filter((m) => m.unread && inLoc(m, ui.loc) && inTab(m, state, tab)).length;
+export function tabUnread(state, ui, tab) {
+  const { tabs } = tallyOf(state), key = [ui.loc.account, ui.loc.folder, ui.loc.category || '', state.settings.inboxStyle, tab].join('\n');
+  if (!tabs.has(key)) tabs.set(key, state.messages.filter((m) => m.unread && inLoc(m, ui.loc) && inTab(m, state, tab)).length);
+  return tabs.get(key);
+}
 
+let met = null;
 /** Everyone you could write to: saved contacts first, then people seen in mail. */
 export function knownPeople(state) {
+  if (met?.messages !== state.messages || met.contacts !== state.contacts || met.accounts !== state.accounts) met = { messages: state.messages, contacts: state.contacts, accounts: state.accounts, list: meet(state) };
+  return [...met.list];
+}
+function meet(state) {
   const seen = new Map();
   for (const c of state.contacts) if (c.email) seen.set(c.email.toLowerCase(), { name: c.name, email: c.email, contact: c.id });
   const mine = new Set(state.accounts.map((a) => a.email.toLowerCase()));

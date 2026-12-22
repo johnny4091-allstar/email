@@ -41,7 +41,11 @@ host = {
   db: { run(statements) },
   // Android only, used by nothing but engine/host/shims (stand-ins for Node's net and tls). On Windows the engine uses Node's own modules.
   net: { connect({ host, port, tls, servername }, { data, end, error, sent }) },  // -> { opened, listen, write, startTls, seen, end, destroy }
-  http(url, { method, headers, body, timeout, redirect }),  // -> { status, headers, body: Uint8Array }; https only, except 127.0.0.1
+  // -> { status, headers, body: Uint8Array }; https only, except 127.0.0.1.
+  // limit: bytes. Reading stops as soon as more has arrived and it fails with 'toobig', whatever length the server gives.
+  // publicOnly: for every address that comes out of a message. Private addresses are refused with 'refused' while the line is
+  // opened, so a name cannot change where it leads after it was checked. Redirects are then never followed.
+  http(url, { method, headers, body, timeout, redirect, limit, publicOnly }),
   secrets: { get(key), set(key, value), remove(key) },   // encrypted by the operating system
   files: {
     write(id, bytes), read(id), remove(id),              // app-private storage for attachments and pictures
@@ -80,6 +84,13 @@ The interface keeps the collections it always had (`accounts messages categories
   `{ kind: 'set', c, id, patch }`, `{ kind: 'add', c, item }`, `{ kind: 'remove', c, id }`.
   The engine saves the change at once, and carries it to the server from a queue that survives restarts and being offline.
 - event `patch { ops }`: changes from the server, in the same form. The interface applies them without an Undo entry.
+  After `removeAccount` it carries a `remove` for the account and for every message, calendar, event and contact that came from it.
+- A `set` with a text (`html`) for a message that is not there any more becomes a new message when it names `account` and `folder`,
+  so nothing somebody is typing gets lost.
+- `accounts[].notifications: false` (or `muted: true`) keeps one account quiet: its mail is sorted and counted as always, but no
+  notification is shown, and on Android its mail is not watched between two checks. Without the field an account notifies.
+  `settings.notifications: false` does the same for all accounts.
+- `buckets`: `{ id: address in lower case, bucket: 'focused' | 'other' }`, where mail from a sender always goes. See `alwaysTo`.
 
 What a commit means for the server:
 
@@ -108,11 +119,12 @@ What a commit means for the server:
 | `discover { email, provider? }` | how to connect: `{ email, provider, name, auth: 'oauth'\|'password'\|'none', signIn, password, cannot, imap, smtp, dav, savesSent, guessed, source, help, appPassword, bridge, moved, others }`. `guessed` servers must be shown to the person and passed back to `test` and `addAccount` |
 | `cancelDiscover { }`, `cancelSignIn { ticket? }` | |
 | `signIn { provider, email }` | runs the provider's sign-in; `{ ticket, email, name }` |
+| `signedIn { url? }` | for a sign-in that outlived the app (Android). The shell gives the `url` the browser came back with. The interface asks without it, once, when it starts: how that sign-in ended, or `null`. For what comes back see the event `signedIn` |
 | `test { provider, email, user, password \| ticket, imap, smtp }` | logs in to both servers; `{ ok: true, user, imap, smtp, fingerprint? }` or `{ ok: false, where, server, code, reason, message, help, moved? }` |
 | `addAccount { email, provider, user, password \| ticket, name, label, color, imap, smtp, dav, sync: { days \| range, calendar, contacts } }` | saves it and starts the first sync; `{ id, needs }`: what to ask for next with `allow` |
 | `allow { id, calendar, contacts, settings }` | asks the provider for more; `{ calendar, contacts, settings }` |
 | `signInAgain { id, password?, user?, imap?, smtp? }` | `{ ok, needs }` |
-| `updateAccount { id, imap, smtp, user, password, dav, sync }`, `removeAccount { id }` | `{ ok, needs }`, `{ ok }` |
+| `updateAccount { id, imap, smtp, user, password, dav, sync }`, `removeAccount { id }` | `{ ok, needs }`, `{ ok }`. Removing cuts off a check for mail that is running; nothing is deleted on the server |
 | `attach { }` / `attachData { name, type, bytes }` | files for a draft: `[{ id, name, type, size }]` |
 | `openFile`, `saveFile`, `shareFile { message, attachment }` | hands it to the system |
 | `fileData { message, attachment }` | a `blob`-ready copy, for pictures and previews |
@@ -120,12 +132,15 @@ What a commit means for the server:
 | `invite { message, response, comment }` | answers an invitation |
 | `unsubscribe { message }` | `{ done: true, by: 'web'\|'mail'\|'earlier' }`, or `{ done: false, url }`: open it after asking |
 | `runRule { rule }` | over all mail on the device; `{ ops, matched, unknown }`. The ops, with `old` values, are already applied: record them for Undo |
-| `notificationAction { message, action }` | `archive`, `delete` or `read`, from a button in a notification |
+| `alwaysTo { email \| emails, bucket }` | `focused` or `other`: remembers it for the sender, or for several, and moves what is in the inbox, in all accounts. `null` forgets it and moves nothing. `{ ops }` with `old` values, already applied: record them for Undo |
+| `notificationAction { message, action, text?, key? }` | `archive`, `delete`, `read` or `reply`, from a button in a notification. `reply` sends `text` to the sender at once, with the usual quote. `key` belongs to one press of the button: the same key sends once. `notfound` when the message is gone |
 
 ### Events
 
 `patch { ops }`, `status { account, state: 'idle'|'syncing'|'offline'|'signin'|'error', text, progress }`, `toast { text }`,
 `counts { [account]: { [folder]: { unread, total } } }`, `search { query, account, folder, ids, messages, more, done, failed }`,
+`signedIn` (Android stopped the app while the browser was open, and the sign-in is finished now): what `signIn`, `signInAgain` or `allow` would have answered, with
+`{ for: 'add', provider, ticket, email, name }`, `{ for: 'again', id, ok, needs }` or `{ for: 'allow', id, calendar, contacts, settings }`, else `{ error: { code, message } }`. The last one is kept for ten minutes, until the interface asks with `signedIn {}`, so it can come both ways,
 `open { message }` (a notification was tapped), `compose { to, cc, subject, body, attachments }` (a mailto link or a share).
 
 ## Rules everyone keeps

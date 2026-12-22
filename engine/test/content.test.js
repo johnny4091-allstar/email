@@ -273,6 +273,33 @@ test('body: the whole message when the parts are not known, and files that open 
   await assert.rejects(e.content.methods.fileData({ message: 'm1', attachment: '../../x' }), MailError);
   await assert.rejects(e.content.methods.body({ id: 'nope' }), (x) => x.code === 'notfound');
 });
+const withFiles = (...list) => mail('Content-Type: multipart/mixed; boundary=m', `--m\nContent-Type: text/plain\n\nFiles\n${list.map(([name, words, more = '']) => `--m\nContent-Type: application/octet-stream\nContent-Disposition: attachment${name ? `; filename="${name}"` : ''}\n${more}Content-Transfer-Encoding: base64\n\n${toBase64(utf8(words))}\n`).join('')}--m--\n`);
+const words = async (e, id) => atob((await e.content.methods.fileData({ message: 'm1', attachment: id })).data);
+test('files that are known keep their ids, also when the server writes their names in another way', async (t) => {
+  const e = await setup(); t.after(() => e.stop());
+  // Some servers shorten a name, write it in another charset, or give a name to a file without one.
+  const attachments = [{ id: 'k1', name: 'R?sum?.bin', type: 'application/octet-stream', size: 3 }, { id: 'k2', name: 'plan.bin', type: 'application/octet-stream', size: 3 }, { id: 'k3', name: 'ATT00001', type: 'application/octet-stream', size: 5 }];
+  await inbox(e, 'm1', { attachments, msgid: 'other@aurora.test' }, withFiles(['Resume.bin', 'one'], ['plan.bin', 'two'], ['', 'three']));
+  const { attachments: now } = await e.content.methods.body({ id: 'm1' });
+  assert.deepEqual(now.map((a) => a.id), ['k1', 'k2', 'k3']);
+  assert.deepEqual(await Promise.all(['k1', 'k2', 'k3'].map((id) => words(e, id))), ['one', 'two', 'three']);
+});
+test('a file is taken out of the whole message by its place when the names differ, and never a wrong one', async (t) => {
+  const e = await setup({ sync: { part: async () => null } }); t.after(() => e.stop());
+  const file = (id, name) => ({ id, name, type: 'application/octet-stream', size: 3 });
+  const put = async (list, raw) => { // the text is here already, the files are not
+    for (const r of await e.db.all("SELECT file FROM cache")) await e.content.files.drop(r.file);
+    await e.ctx.change([{ kind: 'remove', c: 'messages', id: 'm1' }], { from: 'server' });
+    await inbox(e, 'm1', { attachments: list, msgid: 'other@aurora.test', html: '<p>Files</p>', text: 'Files' }, raw);
+  };
+  await put([file('k1', 'a?.bin'), file('k2', 'b?.bin'), file('k3', 'c.bin')], withFiles(['c.bin', 'sea'], ['aa.bin', 'one'], ['bb.bin', 'two']));
+  assert.deepEqual([await words(e, 'k3'), await words(e, 'k1'), await words(e, 'k2')], ['sea', 'one', 'two'], 'a name that fits goes first, the rest keep their order');
+  await put([file('k1', 'same.bin'), file('k2', 'same.bin')], withFiles(['same.bin', 'one'], ['same.bin', 'two']));
+  assert.deepEqual([await words(e, 'k2'), await words(e, 'k1')], ['two', 'one']);
+  await put([file('k1', 'gone.bin'), file('k2', 'plan.bin')], withFiles(['new.bin', 'new'], ['more.bin', 'xyz'], ['plan.bin', 'two']));
+  assert.equal(await words(e, 'k2'), 'two');
+  await assert.rejects(words(e, 'k1'), MailError, 'the message has other files now');
+});
 test('body never writes over a draft somebody is typing in', async (t) => {
   let go;
   const e = await setup({ sync: { raw: () => new Promise((r) => { go = () => r(mail('Content-Type: text/plain', 'Old words from the server')); }) } });

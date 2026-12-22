@@ -1,7 +1,7 @@
 // Search: first the mail on this device, then the provider. The language is that of js/search.js, and so are the answers:
 // SQL narrows the mail down to messages that can match, newest first, and js/search.js has the last word on each of them.
 // Upper and lower case and accents make no difference here ("facade" finds "façade").
-import { matches, parseQuery, plain as htmlText } from '../../js/search.js';
+import { bytesIn, matches, parseQuery, plain as htmlText, sizeOf } from '../../js/search.js';
 import { folderName, searchCtx } from '../../js/select.js';
 import { chunks, marks } from './db.js';
 import { MailError } from './util.js';
@@ -150,7 +150,7 @@ function certain(t, lexicon) {
 
 const COLUMNS = { from: ['people'], to: ['people'], cc: ['people'], subject: ['subject'], filename: ['files'] };
 const textOf = (t) => (t.key === null || COLUMNS[t.key] ? t.value : `${t.key}:${t.value}`);
-const KNOWN = ['from', 'to', 'cc', 'subject', 'in', 'folder', 'label', 'category', 'account', 'filename', 'has', 'is', 'before', 'after', 'since', 'on', 'older_than', 'newer_than'];
+const KNOWN = ['from', 'to', 'cc', 'subject', 'in', 'folder', 'label', 'category', 'account', 'filename', 'has', 'is', 'before', 'after', 'since', 'on', 'older_than', 'newer_than', 'larger', 'smaller'];
 /** Does this term need the text of the message? */
 const needsText = (t) => t.key === null || !KNOWN.includes(t.key) || (t.key === 'has' && t.value === 'link');
 
@@ -165,9 +165,10 @@ export function parseDay(v, now) {
 const span = (v) => { const m = /^(\d+)([dwmy])$/.exec(v); return m ? m[1] * { d: 1, w: 7, m: 30, y: 365 }[m[2]] * DAY : NaN; };
 const inList = (column, ids, not = false) => ({ sql: ids.length ? `${column} ${not ? 'NOT IN' : 'IN'} (${marks(ids.length)})` : not ? '1' : '0', params: ids });
 
-/** A term as a condition on the messages table: { sql, params, exact }, or null when only the message itself can tell. */
+/** A term as a condition on the messages table: { sql, params, exact, quick }, or null when only the message itself can tell. */
 function condition(t, raw, env) {
   const v = t.value, exact = (sql, ...params) => ({ sql, params, exact: true }), hint = (sql, ...params) => ({ sql, params });
+  const quick = (sql, ...params) => ({ sql, params, quick: true }); // db.js has an index for exactly these words
   switch (t.key) {
     case 'in': case 'folder':
       if (v === 'snoozed') return exact('COALESCE(m.snoozed, 0) > ?', env.now);
@@ -177,15 +178,15 @@ function condition(t, raw, env) {
     case 'account': return { ...inList('m.account', env.state.accounts.filter((a) => fold(env.ctx.accountName({ account: a.id }) || a.id).includes(v)).map((a) => a.id)), exact: true };
     case 'label': case 'category': {
       const ids = env.state.categories.filter((c) => fold(c.name || c.id).includes(v)).map((c) => c.id);
-      return hint(`(${[...ids.map(() => 'instr(m.json, ?) > 0'), "m.json LIKE ? ESCAPE '\\'"].join(' OR ')})`, ...ids.map((id) => JSON.stringify(id)), like(/^[\w -]+$/.test(raw) ? raw : ''));
+      return quick(`instr(m.json, '"categories":["') > 0 AND (${[...ids.map(() => 'instr(m.json, ?) > 0'), "m.json LIKE ? ESCAPE '\\'"].join(' OR ')})`, ...ids.map((id) => JSON.stringify(id)), like(/^[\w -]+$/.test(raw) ? raw : ''));
     }
     case 'has':
-      if (v.startsWith('attach')) return hint(`instr(m.json, '"attachments":[{') > 0`);
+      if (v.startsWith('attach')) return quick(`instr(m.json, '"attachments":[{') > 0`);
       if (v === 'invite') return hint(`instr(m.json, '"invite":') > 0`);
       return null;
     case 'is':
       if (v === 'snoozed') return exact('COALESCE(m.snoozed, 0) > ?', env.now);
-      if (v === 'important') return hint(`instr(m.json, '"importance":"high"') > 0`);
+      if (v === 'important') return quick(`instr(m.json, '"importance":"high"') > 0`);
       if (v === 'read') return exact('m.unread = 0');
       return ['unread', 'flagged', 'pinned'].includes(v) ? exact(`m.${v} = 1`) : v === 'starred' ? exact('m.flagged = 1') : null;
     case 'before': { const d = parseDay(v, env.now); return Number.isNaN(d) ? exact('1') : exact('m.date < ?', d); }
@@ -193,6 +194,8 @@ function condition(t, raw, env) {
     case 'on': { const d = parseDay(v, env.now); if (Number.isNaN(d)) return exact('0'); const e = new Date(d); e.setDate(e.getDate() + 1); return exact('(m.date >= ? AND m.date < ?)', d, e.getTime()); }
     case 'older_than': { const s = span(v); return Number.isNaN(s) ? exact('0') : exact('m.date < ?', env.now - s); }
     case 'newer_than': { const s = span(v); return Number.isNaN(s) ? exact('0') : exact('m.date >= ?', env.now - s); }
+    // Mail written here has no size of its own: the exact look adds up its text and files.
+    case 'larger': case 'smaller': { const n = bytesIn(v); return Number.isNaN(n) ? exact('0') : hint(`COALESCE(json_extract(m.json, '$.size') ${t.key === 'larger' ? '>' : '<'} ?, 1)`, n); }
     default: return null;
   }
 }
@@ -231,16 +234,16 @@ export function plan(groups, raws, env, lexicon) {
       continue;
     }
     const sql = live.map((x) => x.cond || (x.index ? { sql: 'm.n IN (SELECT rowid FROM words WHERE words MATCH ?)', params: [x.index.match] } : x.read));
-    where.push({ sql: `(${sql.map((x) => x.sql).join(' OR ')})`, params: sql.flatMap((x) => x.params) });
+    where.push({ sql: `(${sql.map((x) => x.sql).join(' OR ')})`, params: sql.flatMap((x) => x.params), quick: sql.length === 1 && sql[0].quick });
   }
   return { where, match: match.map((x) => `(${x})`).join(' AND ') };
 }
 
 // --- one search -------------------------------------------------------------------------------------------
 const person = (p) => p && { name: fold(p.name), email: fold(p.email) };
-/** A message in the form it is compared in. `text` is what is stored of its text, `link` whether that has a link. */
-const comparable = (m, text, link, spaced) => ({
-  ...m, subject: fold(m.subject), from: person(m.from), to: (m.to || []).map(person), cc: (m.cc || []).map(person), bcc: (m.bcc || []).map(person),
+/** A message in the form it is compared in. `text` is what is stored of its text, `link` whether that has a link, `size` the bytes. */
+const comparable = (m, text, link, spaced, size) => ({
+  ...m, size, subject: fold(m.subject), from: person(m.from), to: (m.to || []).map(person), cc: (m.cc || []).map(person), bcc: (m.bcc || []).map(person),
   attachments: (m.attachments || []).map((a) => ({ name: fold(a.name) })),
   // Without html js/search.js takes the preview as it is, which saves cleaning a text that is clean already.
   ...(link === undefined ? { html: null, preview: spaced ? fold(text).replace(/\s+/g, ' ').trim() : fold(text) } : { html: (link ? '<a >' : '') + escapeHtml(fold(text)) }),
@@ -267,7 +270,7 @@ export function createSearch(ctx) {
     const context = { now, folderName: (m) => fold(names.folderName(m)), categoryName: (id) => fold(names.categoryName(id)), accountName: (m) => fold(names.accountName(m)) };
     // The app may have been restarted between two pages: go on after the last message it got.
     const last = after ? await db.get('SELECT n, date FROM messages WHERE id = ?', [after]) : null;
-    Object.assign(s, { query, account, folder, accounts, state, raws, groups, wide, names, context, now, text: groups.flat().some(needsText), link: groups.flat().some((t) => t.key === 'has' && t.value === 'link'), spaced: groups.flat().some((t) => /\s/.test(t.value)),
+    Object.assign(s, { query, account, folder, accounts, state, raws, groups, wide, names, context, now, text: groups.flat().some(needsText), size: groups.flat().some((t) => t.key === 'larger' || t.key === 'smaller'), link: groups.flat().some((t) => t.key === 'has' && t.value === 'link'), spaced: groups.flat().some((t) => /\s/.test(t.value)),
       queue: [], ready: [], at: last || null, dry: false, step: 300, sent: new Set(), extra: new Map(), remote: null, limit: PAGE, remoteMore: false, failed: [] });
   }
 
@@ -309,6 +312,7 @@ export function createSearch(ctx) {
   /** Look through the mail by date: a stretch of the newest first, where anything common turns up, then a longer one, then all of it. */
   async function byDate(s) {
     const { where } = s.plan, all = { sql: `(m.account || char(10) || m.folder) IN (${marks(s.areas.length)})`, params: s.areas.map((x) => `${x.account}\n${x.folder}`) };
+    if (where.some((w) => w.quick)) return newest(s, 900, [LIVE, ...where]);
     if (where.length && s.step > 6000) {
       const { filter, params } = join([LIVE, all, ...where, ...(s.at ? [past(s.at)] : [])]), size = 5000;
       const rows = await db.all(`SELECT m.n, m.date FROM messages m NOT INDEXED WHERE ${filter} ORDER BY m.date DESC, m.n LIMIT ?`, [...params, size]);
@@ -322,8 +326,8 @@ export function createSearch(ctx) {
     return db.all(`SELECT m.n, m.date FROM messages m WHERE m.n IN (${marks(rows.length)}) AND ${filter} ORDER BY m.date DESC, m.n`, [...rows.map((r) => r.n), ...params]);
   }
   /** The newest messages after `s.at`. No index covers all dates, so every folder gives its newest and those are merged. */
-  async function newest(s, size) {
-    const { filter, params } = join(s.at ? [past(s.at)] : []), one = `SELECT * FROM (SELECT m.n, m.date FROM messages m WHERE m.account = ? AND m.folder = ? AND ${filter} ORDER BY m.date DESC, m.n LIMIT ?)`;
+  async function newest(s, size, where = []) {
+    const { filter, params } = join([...where, ...(s.at ? [past(s.at)] : [])]), one = `SELECT * FROM (SELECT m.n, m.date FROM messages m WHERE m.account = ? AND m.folder = ? AND ${filter} ORDER BY m.date DESC, m.n LIMIT ?)`;
     const parts = await db.run(...chunks(s.areas, 100).map((list) => [`SELECT * FROM (${list.map(() => one).join(' UNION ALL ')}) ORDER BY date DESC, n LIMIT ?`, [...list.flatMap((x) => [x.account, x.folder, ...params, size]), size]]));
     const rows = parts.flatMap((p) => p.rows);
     if (parts.length > 1) { rows.sort((a, b) => b.date - a.date || a.n - b.n); rows.length = Math.min(rows.length, size); }
@@ -333,9 +337,9 @@ export function createSearch(ctx) {
 
   /** Messages by row, with what is needed to compare them. */
   async function read(s, column, keys) {
-    const text = `${s.text ? ', w.text AS text, EXISTS (SELECT 1 FROM bodies b WHERE b.message = m.id AND (b.text IS NOT NULL OR b.html IS NOT NULL)) AS known' : ''}${s.link ? ', (SELECT b.html GLOB ? FROM bodies b WHERE b.message = m.id) AS link' : ''}`;
+    const text = `${s.text ? ', w.text AS text, EXISTS (SELECT 1 FROM bodies b WHERE b.message = m.id AND (b.text IS NOT NULL OR b.html IS NOT NULL)) AS known' : ''}${s.link ? ', (SELECT b.html GLOB ? FROM bodies b WHERE b.message = m.id) AS link' : ''}${s.size ? ", CASE WHEN json_extract(m.json, '$.size') IS NULL THEN (SELECT b.html FROM bodies b WHERE b.message = m.id) END AS html" : ''}`;
     const rows = await db.all(`SELECT m.n, m.id, m.date, m.json${text} FROM messages m ${s.text ? 'LEFT JOIN words w ON w.rowid = m.n' : ''} WHERE m.deleted = 0 AND m.${column} IN (${marks(keys.length)})`, [...(s.link ? ['*<[aA][ \t\r\n\f\v]*'] : []), ...keys]);
-    return rows.map((r) => { const m = JSON.parse(r.json); return { n: r.n, id: r.id, date: r.date, m, known: !!r.known, folded: comparable(m, r.text, s.link ? !!r.link : undefined, s.spaced) }; });
+    return rows.map((r) => { const m = JSON.parse(r.json); return { n: r.n, id: r.id, date: r.date, m, known: !!r.known, folded: comparable(m, r.text, s.link ? !!r.link : undefined, s.spaced, s.size ? sizeOf({ ...m, html: r.html }) : undefined) }; });
   }
   const inPlace = (s, m) => (s.folder === 'flagged' ? !!m.flagged : s.folder === 'snoozed' ? (m.snoozedUntil || 0) > s.now : !s.folder || m.folder === s.folder) && (s.wide || m.folder === s.folder || !HIDDEN.includes(m.folder));
 

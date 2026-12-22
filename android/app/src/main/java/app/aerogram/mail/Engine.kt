@@ -51,7 +51,11 @@ class Engine(private val app: App, private val problem: () -> String? = { Pages.
 
     // --- the interface ---------------------------------------------------------------------------------
     fun attach(f: Face) { face = f; page?.background = false; ensure() }
-    fun detach(f: Face) { if (face === f) { face = null; if (faceLink != null) send("ui-closed"); faceLink = null } }
+    fun detach(f: Face) { if (face === f) { quiet(f); face = null } }
+    /** The interface's page is gone, its screen stays and loads a new one. */
+    fun quiet(f: Face) { if (face === f && faceLink != null) { send("ui-closed"); faceLink = null } }
+    /** The two pages that talk now, or null. What one pair began, the next one knows nothing about. */
+    fun pair(): Any? = page?.let { p -> faceLink?.let { p to it } }
     /** Text from the interface. A new `link` is a page that was just loaded: its numbers start again. */
     fun fromFace(link: Any, text: String) {
         val fresh = link !== faceLink

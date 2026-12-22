@@ -184,25 +184,27 @@ test('on Android the phone gives the Google tokens, silently later on', async ()
 });
 
 // --- Android stops the app while the person is in the browser ----------------------------------------------------
-/** The app until it is stopped: `begin` opens the browser, nobody ever gets the answer. -> where the browser goes afterwards */
+/** The app until Android stops it: `begin` opens the browser. -> what is left on the phone, and where the browser goes afterwards */
 async function stopped(begin, options = {}) {
   let back;
   const opened = new Promise((r) => { back = r; }), x = await setup({ ...options, browser: (u, r) => { back(allow(u, r)); return new Promise(() => {}); } });
   begin(x).catch(() => {});
-  const url = await opened; allow.challenge = allow.last.searchParams.get('code_challenge');
-  return { x, url };
+  const url = await opened, vault = new Map(x.vault);
+  allow.challenge = allow.last.searchParams.get('code_challenge');
+  await x.accounts.stop(); // only so that this test leaves no timer behind; the next start gets the copy
+  return { dir: x.dir, vault, url };
 }
 const told = (x) => x.events.filter((e) => e[0] === 'signedIn').map((e) => e[1]);
 const later = (t, ms) => { const real = Date.now; Date.now = () => real() + ms; t.after(() => { Date.now = real; }); };
 const wrong = (url, name = 'state') => { const u = new URL(url); u.searchParams.set(name, `${u.searchParams.get(name).slice(0, -1)}!`); return u.href; };
 
 test('Android stops the app during the sign-in: the next start finishes it, once', async () => {
-  const g = microsoft(), { x, url } = await stopped((a) => a.m.signIn({ provider: 'outlook', email: 'robin@outlook.com' }), { web: g.web });
-  const [[key, text]] = x.vault, kept = JSON.parse(text);
-  assert.equal(x.vault.size, 1);
+  const g = microsoft(), { dir, vault, url } = await stopped((a) => a.m.signIn({ provider: 'outlook', email: 'robin@outlook.com' }), { web: g.web });
+  const [[key, text]] = vault, kept = JSON.parse(text);
+  assert.equal(vault.size, 1);
   assert.deepEqual([kept.service, kept.wants, kept.provider, kept.email, kept.redirect], ['microsoft', ['mail'], 'outlook', 'robin@outlook.com', 'http://localhost:4711']);
   assert.ok(kept.state && kept.nonce && kept.verifier && Date.now() - kept.started < 5000);
-  const y = await setup({ web: g.web, dir: x.dir, vault: x.vault }), got = await y.m.signedIn({ url });
+  const y = await setup({ web: g.web, dir, vault }), got = await y.m.signedIn({ url });
   assert.deepEqual(got, { for: 'add', provider: 'outlook', ticket: got.ticket, email: 'robin@northline.example', name: 'Robin Hale' });
   assert.equal(createHash('sha256').update(y.tokens()[0].form.code_verifier).digest('base64url'), allow.challenge);
   assert.ok(!y.vault.has(key));
@@ -216,27 +218,27 @@ test('Android stops the app during the sign-in: the next start finishes it, once
   assert.ok(!/mt-\d|mr-\d|the-code/.test(JSON.stringify([got, y.events, y.logs])), 'no token and no code leaves the engine');
 });
 test('the same for an account that signs in again, and for more rights', async () => {
-  const g = google(), first = await stopped(async (a) => a.m.signInAgain({ id: await saved(a) }), { web: g.web }), y = await setup({ web: g.web, dir: first.x.dir, vault: first.x.vault });
+  const g = google(), first = await stopped(async (a) => a.m.signInAgain({ id: await saved(a) }), { web: g.web }), y = await setup({ web: g.web, dir: first.dir, vault: first.vault });
   assert.deepEqual(await y.m.signedIn({ url: first.url }), { for: 'again', id: 'acc-1', ok: true, needs: [] });
   assert.equal(await y.accounts.token('acc-1'), 'at-1');
-  const second = await stopped((a) => a.m.allow({ id: 'acc-1', calendar: true }), { web: g.web, dir: y.dir, vault: y.vault }), z = await setup({ web: g.web, dir: y.dir, vault: y.vault });
+  const second = await stopped((a) => a.m.allow({ id: 'acc-1', calendar: true }), { web: g.web, dir: y.dir, vault: y.vault }), z = await setup({ web: g.web, ...second });
   assert.deepEqual(await z.m.signedIn({ url: second.url }), { for: 'allow', id: 'acc-1', calendar: true, contacts: false, settings: false });
   assert.deepEqual((await z.store.account('acc-1')).private.sync, { days: 90, calendar: true, contacts: false });
   assert.deepEqual([await z.accounts.token('acc-1', 'calendar'), await z.accounts.token('acc-1')], ['at-2', 'at-1']);
   // Signing in again because only the calendar was refused.
   const more = JSON.parse(z.vault.get('acc-1/tokens-more')); z.vault.set('acc-1/tokens-more', JSON.stringify({ ...more, refresh: null, expires: 1 }));
-  const third = await stopped((a) => a.m.signInAgain({ id: 'acc-1' }), { web: g.web, dir: y.dir, vault: y.vault }), w = await setup({ web: g.web, dir: y.dir, vault: y.vault });
+  const third = await stopped((a) => a.m.signInAgain({ id: 'acc-1' }), { web: g.web, dir: y.dir, vault: z.vault }), w = await setup({ web: g.web, ...third });
   assert.deepEqual(await w.m.signedIn({ url: third.url }), { for: 'again', id: 'acc-1', ok: true, needs: [] });
   assert.deepEqual([await w.accounts.token('acc-1', 'calendar'), await w.accounts.token('acc-1')], ['at-3', 'at-1']);
   assert.deepEqual([...w.vault.keys()].sort(), ['acc-1/tokens', 'acc-1/tokens-more']);
   // Somebody else signed in: the account stays as it was.
-  const fourth = await stopped((a) => a.m.signInAgain({ id: 'acc-1' }), { web: g.web, dir: y.dir, vault: y.vault }), v = await setup({ web: g.web, dir: y.dir, vault: y.vault }), before = v.vault.get('acc-1/tokens');
+  const fourth = await stopped((a) => a.m.signInAgain({ id: 'acc-1' }), { web: g.web, dir: y.dir, vault: w.vault }), v = await setup({ web: g.web, ...fourth }), before = v.vault.get('acc-1/tokens');
   g.email = 'other@gmail.com';
   await assert.rejects(v.m.signedIn({ url: fourth.url }), code('invalid', 'other-account'));
   assert.equal(v.vault.get('acc-1/tokens'), before);
 });
 test('an address that belongs to no waiting sign-in is refused and changes nothing', async () => {
-  const g = microsoft(), { x, url } = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, dir: x.dir, vault: x.vault }), kept = [...x.vault];
+  const g = microsoft(), { dir, vault, url } = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, dir, vault }), kept = [...vault];
   const { searchParams: q } = new URL(url);
   for (const bad of [wrong(url), 'http://localhost:4711/?code=c', `http://localhost:4711/?code=c&state=${q.get('state')}x`, `http://127.0.0.1:9/?${q}`, 'http://localhost:4711/?error=access_denied&state=', '', 'x', 7]) {
     await assert.rejects(y.m.signedIn({ url: bad }), code('refused', 'state'));
@@ -249,22 +251,24 @@ test('an address that belongs to no waiting sign-in is refused and changes nothi
   const { error } = told(y).at(-1);
   assert.deepEqual([error.code, error.message.endsWith('Please sign in again.')], ['refused', true]);
   assert.deepEqual(await y.m.signedIn({}), got, 'a forged address cannot push aside the real answer');
+  await assert.rejects(y.m.signedIn({ url }), code('refused', 'state'));
+  assert.equal((await y.m.signedIn({})).error.code, 'refused', 'with nothing waiting it is told');
+  assert.equal(await y.m.signedIn({}), null);
 });
 test('ten minutes: later the answer is refused, and what nobody fetched is forgotten', async (t) => {
-  const g = microsoft(), { x, url } = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, dir: x.dir, vault: new Map(x.vault) }), z = await setup({ web: g.web, dir: x.dir, vault: new Map(x.vault) });
+  const g = microsoft(), { dir, vault, url } = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, dir, vault: new Map(vault) }), z = await setup({ web: g.web, dir, vault: new Map(vault) });
   assert.ok(await z.m.signedIn({ url }));
   later(t, 10 * 60 * 1000 + 1);
   assert.equal(await z.m.signedIn({}), null);
   await assert.rejects(y.m.signedIn({ url }), code('timeout', 'late'));
   assert.deepEqual([y.vault.size, y.tokens().length], [0, 0]);
   assert.equal((await y.m.signedIn({})).error.code, 'timeout');
-  assert.equal((await setup({ dir: x.dir, vault: x.vault })).vault.size, 0, 'an old one is cleared away at the next start');
+  assert.equal((await setup({ dir, vault })).vault.size, 0, 'an old one is cleared away at the next start');
 });
 test('whatever ends a sign-in in the living app leaves nothing behind', async () => {
-  let how;
-  const g = microsoft(), x = await setup({ web: g.web, browser: (u, r) => { assert.equal(x.vault.size, 1, 'kept before the page opens'); return how(u, r); } }), go = () => x.m.signIn({ provider: 'outlook' });
-  how = allow; await go(); assert.equal(x.vault.size, 0);
-  const back = allow.last; assert.ok(back);
+  let how, kept;
+  const g = microsoft(), x = await setup({ web: g.web, browser: (u, r) => { kept = x.vault.size; return how(u, r); } }), go = () => x.m.signIn({ provider: 'outlook' });
+  how = allow; await go(); assert.deepEqual([kept, x.vault.size], [1, 0], 'kept before the page opens, gone afterwards');
   how = (u, r) => `${r}/?error=access_denied&state=${u.searchParams.get('state')}`; await assert.rejects(go(), code('cancelled', 'denied')); assert.equal(x.vault.size, 0);
   how = () => { throw new Error('no browser'); }; await assert.rejects(go(), code('unsupported')); assert.equal(x.vault.size, 0);
   how = () => { throw new MailError('cancelled', 'closed'); }; await assert.rejects(go(), code('cancelled')); assert.equal(x.vault.size, 0);
@@ -284,13 +288,13 @@ test('whatever ends a sign-in in the living app leaves nothing behind', async ()
   assert.ok((await go()).ticket);
 });
 test('cancelling after a new start: the answer that comes back is not used, one that is being used is dropped', async () => {
-  const g = microsoft(), one = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, dir: one.x.dir, vault: one.x.vault });
+  const g = microsoft(), one = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, ...one });
   await y.m.cancelSignIn(); assert.equal(y.vault.size, 0);
   await assert.rejects(y.m.signedIn({ url: one.url }), code('refused', 'state')); assert.equal(y.tokens().length, 0);
   const two = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web });
-  let go; const wait = new Promise((r) => { go = r; }), z = await setup({ web: async (u, f) => { await wait; return g.web(u, f); }, dir: two.x.dir, vault: two.x.vault });
+  let go; const wait = new Promise((r) => { go = r; }), z = await setup({ web: async (u, f) => { await wait; return g.web(u, f); }, ...two });
   const late = assert.rejects(z.m.signedIn({ url: two.url }), code('cancelled')); await sleep(20); await z.m.cancelSignIn(); go(); await late;
-  assert.equal((await z.m.signedIn({}))?.ticket, undefined);
+  assert.equal((await z.m.signedIn({})).error.code, 'cancelled');
 });
 test('the interface that asked is gone but the engine lives: the answer is used once and the old wait ends', async () => {
   let url;
@@ -302,12 +306,26 @@ test('the interface that asked is gone but the engine lives: the answer is used 
   assert.deepEqual(all.map((r) => r.status), ['fulfilled', 'rejected']);
   assert.deepEqual([x.tokens().length, x.vault.size, all[0].value.for], [1, 0, 'add']);
 });
+test('what was fetched, used or thrown away is not told again', async () => {
+  const g = microsoft(), next = async () => { const { dir, vault, url } = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, dir, vault }); return { y, got: await y.m.signedIn({ url }) }; };
+  const one = await next(); await one.y.m.addAccount({ ticket: one.got.ticket }); assert.equal(await one.y.m.signedIn({}), null);
+  const two = await next(); await two.y.m.cancelSignIn({ ticket: two.got.ticket }); assert.equal(await two.y.m.signedIn({}), null);
+  const three = await next(); await three.y.m.cancelSignIn(); assert.equal(await three.y.m.signedIn({}), null);
+});
+test('an account that was removed while the app was stopped gets no secrets, and a busy store loses nothing', async () => {
+  const g = google(), { dir, vault, url } = await stopped(async (a) => a.m.signInAgain({ id: await saved(a) }), { web: g.web }), y = await setup({ web: g.web, dir, vault }), { get } = y.host.secrets;
+  y.host.secrets.get = async () => { throw new MailError('busy', 'The phone could not open its password store. Please try again.'); };
+  await assert.rejects(y.m.signedIn({ url }), code('busy'));
+  y.host.secrets.get = get; await y.accounts.removeAccount(await y.store.account('acc-1')); await y.db.run(['DELETE FROM accounts']);
+  await assert.rejects(y.m.signedIn({ url }), code('notfound'));
+  assert.equal(y.vault.size, 0);
+});
 test('a refusal at the provider and a trouble of our own reach a new start as plain sentences', async () => {
-  const g = microsoft(), one = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, dir: one.x.dir, vault: one.x.vault }), u = new URL(one.url);
+  const g = microsoft(), one = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), y = await setup({ web: g.web, ...one }), u = new URL(one.url);
   u.searchParams.delete('code'); u.searchParams.set('error', 'access_denied'); u.searchParams.set('error_description', '<b>no</b>');
   await assert.rejects(y.m.signedIn({ url: u.href }), code('cancelled', 'denied'));
   assert.match(told(y)[0].error.message, /^You did not allow access/); assert.equal(y.vault.size, 0);
-  const two = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), z = await setup({ web: async () => { throw new TypeError('the-code broke it'); }, dir: two.x.dir, vault: two.x.vault });
+  const two = await stopped((a) => a.m.signIn({ provider: 'outlook' }), { web: g.web }), z = await setup({ web: async () => { throw new TypeError('the-code broke it'); }, ...two });
   await assert.rejects(z.m.signedIn({ url: two.url }));
   assert.deepEqual((await z.m.signedIn({})).error, { code: 'server', message: 'Something went wrong. Please try again.' });
   assert.ok(!z.logs.join().includes('the-code'));

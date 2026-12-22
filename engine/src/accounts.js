@@ -22,6 +22,7 @@ export function createAccounts(ctx) {
   const renewedPassword = new Map(); // account -> when its password was replaced
   const gone = new Set(); // accounts whose secrets were deleted; nothing may be saved for them any more
   let stops = 0; // how often a sign-in was stopped
+  let news = null; // { what, until }: how a sign-in ended that began before the app was started again
   const passwordKey = (id) => `${id}/password`, mainKey = (id) => `${id}/tokens`, moreKey = (id) => `${id}/tokens-more`;
 
   // --- what is possible for a provider ------------------------------------------------------------------------
@@ -108,18 +109,63 @@ export function createAccounts(ctx) {
   const problem = (r) => Object.assign(authError(r.code, r.reason, r.message, { help: r.help, retry: ['offline', 'timeout', 'busy'].includes(r.code) }), { where: r.where });
 
   // --- tickets: a finished sign-in that waits for the rest of the dialog ------------------------------------------
-  const drop = (id) => { const t = tickets.get(id); if (t) { clearTimeout(t.timer); tickets.delete(id); } return t; };
+  const drop = (id) => { const t = tickets.get(id); if (t) { clearTimeout(t.timer); tickets.delete(id); if (news?.what.ticket === id) news = null; } return t; };
   function ticketFor(id) {
     const t = tickets.get(id);
     if (!t || t.until < Date.now()) { drop(id); throw authError('timeout', 'late', 'Too much time has passed since you signed in. Please sign in again.'); }
     return t;
   }
-  /** Sign in at the provider and find out who it was. */
-  async function person(service, { email, wants = ['mail'], choose = false }) {
-    const got = await oauth.signIn(service, { wants, email, choose }), who = await oauth.who(service, got);
-    if (wants.includes('mail') && !got.tokens.can.mail) throw authError('refused', 'scope', `${serviceName(service)} did not get your permission to open the mail. Sign in again and leave the box for mail ticked.`);
-    return { ...got, who: { ...who, email: parseAddress(who.email)?.address || '' } };
+  /**
+   * Sign in at the provider and go on from there. `job` says how: { for: a name in `after`, service, wants, email, … }.
+   * It is kept while the browser is open, because Android may stop the app meanwhile (see `signedIn`).
+   */
+  const signInFor = async (job, options) => (await goOn(() => oauth.signIn(job, options))).result;
+  async function goOn(signIn) {
+    const round = stops, { job, ...got } = await signIn(), who = await oauth.who(job.service, got);
+    if (job.wants.includes('mail') && !got.tokens.can.mail) throw authError('refused', 'scope', `${serviceName(job.service)} did not get your permission to open the mail. Sign in again and leave the box for mail ticked.`);
+    if (round !== stops) throw authError('cancelled', 'cancelled', 'Signing in was stopped.');
+    return { job, result: await after[job.for](job, { tokens: got.tokens, who: { ...who, email: parseAddress(who.email)?.address || '' } }) };
   }
+  const after = {
+    /** A new account: the tokens stay here under a ticket until the dialog is done. */
+    async add({ service, provider, email }, { tokens: set, who }) {
+      const address = who.email || email, name = oneLine(who.name);
+      if (!address) throw authError('server', 'answer', `${serviceName(service)} did not say which address this is. Type your address first, then sign in.`);
+      const id = newId('ticket'), timer = setTimeout(() => drop(id), TICKET_LIFE);
+      timer.unref?.();
+      tickets.set(id, { service, provider, tokens: set, email: address, login: who.login || '', name, sub: who.sub, until: Date.now() + TICKET_LIFE, timer });
+      return { ticket: id, email: address, name };
+    },
+    async allow({ service, account: id, wants, calendar, contacts }, got) {
+      const a = await known(id), apart = service === 'google', { can } = got.tokens, asked = { calendar, contacts };
+      mustBe(a, got.who);
+      await keep(id, () => tokens.put(apart ? moreKey(id) : mainKey(id), got.tokens));
+      // The person may have left a box unticked, also one that was ticked before.
+      await saveSync(id, (now) => ({ ...now, ...Object.fromEntries(DAV.filter((k) => !apart || wants.includes(k)).map((k) => [k, !!can[k] && (asked[k] || !!now[k])])) }));
+      syncSoon(id, 'allowed');
+      return { calendar: !!can.calendar, contacts: !!can.contacts, settings: !!can.settings };
+    },
+    async again(job, got) {
+      const id = job.account;
+      if (!job.wants.includes('mail')) { await after.allow(job, got); return { ok: true, needs: [] }; }
+      const a = await known(id);
+      mustBe(a, got.who);
+      await keep(id, () => tokens.put(mainKey(id), got.tokens));
+      const used = await apartFor(a), works = !used.length || (await tokens.access(moreKey(id), { service: used[0] }).then(() => true, (e) => e?.code !== 'signin'));
+      syncSoon(id, 'signed-in');
+      return { ok: true, needs: works ? [] : used };
+    },
+  };
+  /** What to ask the provider for: what is wanted now, and what it has allowed before. */
+  async function wish(a, { calendar = false, contacts = false, settings = false }) {
+    const service = a.private.oauth;
+    if (!service) throw new MailError('unsupported', a.provider === 'gmail' ? NO_GOOGLE_DAV : `${a.email} signs in with a password, there is nothing to allow.`);
+    const apart = service === 'google', had = (await tokens.can(apart ? moreKey(a.id) : mainKey(a.id))) || {};
+    const wants = apart ? DAV.filter((k) => (k === 'calendar' ? calendar : contacts) || had[k]) : settings || had.settings ? ['mail', 'settings'] : ['mail'];
+    return { for: 'allow', account: a.id, service, wants, email: a.private.user || a.email, calendar, contacts };
+  }
+  /** Calendar and contacts that are synced with tokens of their own. */
+  const apartFor = async (a) => { const more = await tokens.can(moreKey(a.id)); return DAV.filter((k) => more?.[k] && a.private.sync?.[k]); };
 
   // --- saved accounts ---------------------------------------------------------------------------------------------
   const twinOf = async (email, sub = '', except = '') => (await store.accounts()).find((a) => a.id !== except && ([a.email, a.private.user].some((x) => lower(x) === lower(email)) || (sub && a.private.sub === sub)));
@@ -200,6 +246,7 @@ export function createAccounts(ctx) {
       // An account that was being added when the app stopped: its secrets are of no use to anyone.
       const half = await db.meta('adding');
       if (half) { if (!(await store.account(half))) await forget(half); await db.setMeta('adding', null); }
+      await oauth.forget({ old: true }).catch(() => {});
     },
     async stop() { stops++; oauth.cancel(); discovery.cancel(); for (const id of [...tickets.keys()]) drop(id); passed.clear(); },
 
@@ -216,17 +263,28 @@ export function createAccounts(ctx) {
       async signIn({ provider, email = '' }) {
         const p = providerById(provider), service = serviceOf(p.id), ways = waysFor(p);
         if (!service || !ways.signIn) throw authError('unsupported', 'app', ways.cannot || `${p.name} has no sign-in page for this app. Use ${p.appPassword || p.id === 'gmail' ? `an ${p.help?.password?.name || 'app password'}` : 'the password of the mailbox'} instead.`);
-        const round = stops, { tokens: set, who } = await person(service, { email: parseAddress(email)?.address || '', choose: true });
-        if (round !== stops) throw authError('cancelled', 'cancelled', 'Signing in was stopped.');
-        const address = who.email || parseAddress(email)?.address;
-        if (!address) throw authError('server', 'answer', `${serviceName(service)} did not say which address this is. Type your address first, then sign in.`);
-        const id = newId('ticket'), timer = setTimeout(() => drop(id), TICKET_LIFE);
-        timer.unref?.();
-        tickets.set(id, { service, provider: p.id, tokens: set, email: address, login: who.login || '', name: oneLine(who.name), sub: who.sub, until: Date.now() + TICKET_LIFE, timer });
-        return { ticket: id, email: address, name: oneLine(who.name) };
+        return signInFor({ for: 'add', provider: p.id, service, wants: ['mail'], email: parseAddress(email)?.address || '' }, { choose: true });
+      },
+      /**
+       * With `url`: the browser came back after Android had stopped the app, so nobody waits for the answer to the sign-in.
+       * What comes of it also goes out as an event. The last one is kept for an interface that was not ready: it asks without `url`.
+       */
+      async signedIn({ url } = {}) {
+        const kept = () => (news && news.until > Date.now() ? news.what : null);
+        if (url == null) { const what = kept(); news = null; return what; }
+        // A forged or repeated address must not push aside an answer that is still to be fetched.
+        const tell = (what) => { if (!what.error || !kept() || kept().error) news = { what, until: Date.now() + TICKET_LIFE }; ctx.emit('signedIn', what); };
+        try {
+          const { job, result } = await goOn(() => oauth.finish(url)), what = { for: job.for, ...(job.for === 'add' ? { provider: job.provider } : { id: job.account }), ...result };
+          tell(what);
+          return what;
+        } catch (e) {
+          tell({ error: e instanceof MailError ? { code: e.code, message: e.message, ...(e.reason && { reason: e.reason }), ...(e.help && { help: e.help }) } : { code: 'server', message: 'Something went wrong. Please try again.' } });
+          throw e;
+        }
       },
       /** The dialog was closed: throw the sign-in away. Without a ticket, stop the one that waits for the browser. */
-      async cancelSignIn({ ticket } = {}) { if (ticket) drop(ticket); else { stops++; oauth.cancel(); } return { ok: true }; },
+      async cancelSignIn({ ticket } = {}) { if (ticket) drop(ticket); else { stops++; news = null; oauth.cancel(); await oauth.forget(); } return { ok: true }; },
 
       /** Really log in. { ok: true } or { ok: false, where, server, code, reason, message, help: { label, url, steps }, moved } */
       async test(params) {
@@ -272,20 +330,9 @@ export function createAccounts(ctx) {
       }),
 
       /** Ask for more at the provider: calendar and contacts at Google, automatic replies (settings) at Microsoft. */
-      async allow({ id, calendar = false, contacts = false, settings = false }) {
-        const a = await known(id), service = a.private.oauth;
-        if (!service) throw new MailError('unsupported', a.provider === 'gmail' ? NO_GOOGLE_DAV : `${a.email} signs in with a password, there is nothing to allow.`);
-        const apart = service === 'google', key = apart ? moreKey(id) : mainKey(id), had = (await tokens.can(key)) || {};
-        const wants = apart ? DAV.filter((k) => (k === 'calendar' ? calendar : contacts) || had[k]) : settings || had.settings ? ['mail', 'settings'] : ['mail'];
-        if (!wants.length) return { calendar: false, contacts: false };
-        const got = await person(service, { email: a.private.user || a.email, wants });
-        mustBe(a, got.who);
-        await keep(id, () => tokens.put(key, got.tokens));
-        // The person may have left a box unticked, also one that was ticked before.
-        const { can } = got.tokens, asked = { calendar, contacts };
-        await saveSync(id, (now) => ({ ...now, ...Object.fromEntries(DAV.filter((k) => !apart || wants.includes(k)).map((k) => [k, !!can[k] && (asked[k] || !!now[k])])) }));
-        syncSoon(id, 'allowed');
-        return { calendar: !!can.calendar, contacts: !!can.contacts, settings: !!can.settings };
+      async allow({ id, ...asked }) {
+        const job = await wish(await known(id), asked);
+        return job.wants.length ? signInFor(job) : { calendar: false, contacts: false };
       },
 
       /** The login stopped working. For password accounts `password` holds the new one. */
@@ -297,19 +344,12 @@ export function createAccounts(ctx) {
           syncSoon(id, 'signed-in');
           return { ok: true, needs: [] };
         }
-        const more = await tokens.can(moreKey(id)), working = async (key) => { try { await tokens.access(key); return true; } catch (e) { if (e?.code === 'signin') return false; throw e; } };
-        const used = DAV.filter((k) => more?.[k] && p.sync?.[k]);
+        const used = await apartFor(a);
         // Mail still works and only the calendar was refused: ask for that.
-        if (used.length && (await working(mainKey(id)).catch(() => false)) && !(await tokens.access(moreKey(id), { service: used[0] }).then(() => true, () => false))) {
-          await accounts.methods.allow({ id, calendar: used.includes('calendar'), contacts: used.includes('contacts') });
-          return { ok: true, needs: [] };
+        if (used.length && (await tokens.access(mainKey(id)).then(() => true, () => false)) && !(await tokens.access(moreKey(id), { service: used[0] }).then(() => true, () => false))) {
+          return signInFor({ ...(await wish(a, { calendar: used.includes('calendar'), contacts: used.includes('contacts') })), for: 'again' });
         }
-        const got = await person(p.oauth, { email: p.user || a.email, wants: (await tokens.can(mainKey(id)))?.settings ? ['mail', 'settings'] : ['mail'] });
-        mustBe(a, got.who);
-        await keep(id, () => tokens.put(mainKey(id), got.tokens));
-        const needs = used.length && !(await tokens.access(moreKey(id), { service: used[0] }).then(() => true, (e) => e?.code !== 'signin')) ? used : [];
-        syncSoon(id, 'signed-in');
-        return { ok: true, needs };
+        return signInFor({ for: 'again', account: id, service: p.oauth, wants: (await tokens.can(mainKey(id)))?.settings ? ['mail', 'settings'] : ['mail'], email: p.user || a.email });
       },
 
       /** Servers, user name and what to sync. Changed servers are tried before they are kept. */

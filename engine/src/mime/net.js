@@ -55,9 +55,10 @@ export async function fetchPicture(host, text, { limit = LIMIT } = {}) {
     const name = u.hostname;
     if (!v4(name) && name[0] !== '[') {
       const found = (await Promise.all(['A', 'AAAA'].map((t) => Promise.resolve(host.resolve?.(name, t)).catch(() => [])))).flat().map((r) => (typeof r === 'string' ? r : r?.address)).filter((r) => typeof r === 'string');
+      // The host checks once more while it connects (publicOnly). This finds the plain cases on hosts that cannot.
       if (found.some(isPrivate)) throw new MailError('refused', 'The app does not load pictures from this address.');
     }
-    const r = await host.http(u.href, { headers: GENERIC, redirect: 'manual', timeout: 20000, limit });
+    const r = await host.http(u.href, { headers: GENERIC, redirect: 'manual', timeout: 20000, limit, publicOnly: true });
     if (r.status >= 300 && r.status < 400 && r.headers?.location) { try { url = new URL(r.headers.location, u).href; } catch { throw no(); } continue; }
     if (r.status !== 200 || !r.body?.length) throw no();
     if (r.body.length > limit) throw new MailError('toobig', 'This picture is too large to show.');

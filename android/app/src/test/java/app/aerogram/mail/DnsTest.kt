@@ -22,6 +22,14 @@ class DnsTest {
         val txt = Packet(1, 1).name("a.b").u16(16).u16(1).at(12).record(16, byteArrayOf(2, 'v'.code.toByte(), '='.code.toByte(), 1, 'x'.code.toByte()))
         assertEquals(listOf(listOf("v=", "x")), Dns { _, _ -> txt.out.toByteArray() }.resolve("a.b", "txt"))
     }
+    @Test fun `addresses are plain texts`() {
+        val four = Packet(1, 3).name("example.com").u16(1).u16(1).at(12).record(5, data { name("www.example") }).at(12).record(1, byteArrayOf(93, 184.toByte(), 216.toByte(), 34)).at(12).record(1, byteArrayOf(10, 0, 0, 1))
+        assertEquals(listOf("93.184.216.34", "10.0.0.1"), Dns { n, t -> assertEquals("example.com" to 1, n to t); four.out.toByteArray() }.resolve("example.com", "A"))
+        val six = Packet(1, 2).name("example.com").u16(28).u16(1).at(12).record(28, byteArrayOf(0x20, 1, 0x48, 0x60) + ByteArray(11) + 8).at(12).record(28, ByteArray(10) + byteArrayOf(-1, -1, 10, 0, 0, 1))
+        assertEquals(listOf("2001:4860:0:0:0:0:0:8", "10.0.0.1"), Dns { n, t -> assertEquals("example.com" to 28, n to t); six.out.toByteArray() }.resolve("example.com", "AAAA"))
+        val odd = Packet(1, 1).name("a.b").u16(1).u16(1).at(12).record(1, byteArrayOf(1, 2, 3))
+        assertEquals(emptyList<Any>(), Dns { _, _ -> odd.out.toByteArray() }.resolve("a.b", "A"))
+    }
     @Test fun `no answer, no record and nonsense are empty`() {
         assertEquals(emptyList<Any>(), Dns { _, _ -> null }.resolve("example.com", "MX"))
         assertEquals(emptyList<Any>(), Dns { _, _ -> Packet(0, 0, code = 3).out.toByteArray() }.resolve("example.com", "MX"))
@@ -30,7 +38,7 @@ class DnsTest {
         assertEquals(emptyList<Any>(), Dns { _, _ -> loop }.resolve("example.com", "MX"))
         val never = Dns { _, _ -> throw AssertionError("asked") }
         for (n in listOf("", "a b", "x".repeat(300))) assertEquals(emptyList<Any>(), never.resolve(n, "MX"))
-        assertEquals(emptyList<Any>(), never.resolve("example.com", "A"))
+        assertEquals(emptyList<Any>(), never.resolve("example.com", "CNAME"))
     }
     @Test fun `names in other scripts`() { Dns { n, _ -> assertEquals("xn--mller-kva.example", n); null }.resolve("müller.example", "MX") }
 }

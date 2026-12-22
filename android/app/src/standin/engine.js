@@ -20,7 +20,7 @@ on('ui-open', (d) => { page = d.page; say(`interface ${page}`); });
 on('ui', (text) => { const { id, method } = JSON.parse(text); say(`interface asks ${method}`); tell('ui', JSON.stringify({ id, error: { code: 'unsupported', message: 'This build has no mail engine.' } }), page); });
 on('run', (d) => { say(`run: ${d.reason}`); tell('done'); });
 on('stop', () => tell('done'));
-for (const name of ['resume', 'online', 'offline', 'open', 'compose', 'notification', 'signed-in']) on(name, (d) => { say(`${name} ${JSON.stringify(d)}`); if (['open', 'compose'].includes(name)) tell('ui', JSON.stringify({ event: name, data: d }), page); });
+for (const name of ['resume', 'online', 'offline', 'open', 'compose', 'notification', 'signed-in']) on(name, (d) => { say(name === 'signed-in' ? name : `${name} ${JSON.stringify(d)}`); if (['open', 'compose'].includes(name)) tell('ui', JSON.stringify({ event: name, data: d }), page); });
 
 (async () => {
   const hello = await ask('hello');

@@ -4,12 +4,13 @@
 // sort() looks at new mail before it is stored and must be quick. Whatever needs the server (the text of a message for a
 // rule, sending a reply) is written on a list first and done afterwards, so an app that is stopped goes on where it was.
 import { applyRules, ruleMatches, testCondition } from '../../js/rules.js';
-import { PROVIDERS } from '../../js/data/providers.js';
+import { ALL_PROVIDERS } from '../../js/data/providers.js';
+import { fmtFull } from '../../js/lib/dates.js';
 import { chunks, marks } from './db.js';
 import { LOCAL } from './store.js';
-import { MailError, lower, same } from './util.js';
+import { MailError, lower, newId, same } from './util.js';
 import { beforeChanges, classify, fold, isRobot, ownDomains, readHeaders, traits, watchChanges } from './classify.js';
-import { isAddress, oneLine, owner } from './mime/message.js';
+import { isAddress, oneLine, owner, short } from './mime/message.js';
 import { buildMessage, newMessageId } from './mime/build.js';
 
 const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -90,7 +91,7 @@ const RECEIVERS = { 'gmail.com': ['google.com'], 'me.com': ['icloud.com', 'apple
  * header too, so only one that carries the provider's own name counts.
  */
 export function signed(headers, account) {
-  const hosts = [account.email?.split('@')[1], account.private?.imap?.host].filter(Boolean).map((d) => owner(d)), known = PROVIDERS.find((p) => p.id === account.provider);
+  const hosts = [account.email?.split('@')[1], account.private?.imap?.host].filter(Boolean).map((d) => owner(d)), known = ALL_PROVIDERS.find((p) => p.id === account.provider);
   const ids = new Set([...hosts, ...hosts.flatMap((d) => RECEIVERS[d] || []), ...(known?.imap?.host ? [owner(known.imap.host), ...(RECEIVERS[owner(known.imap.host)] || [])] : [])]);
   const values = readHeaders(headers).get('authentication-results') || [];
   return values.some((v, i) => {
@@ -116,6 +117,11 @@ function publicUrl(s) {
   return u.href;
 }
 const escape = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const clean = (s) => String(s ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim(); // eslint-disable-line no-control-regex
+const paragraphs = (s) => s.split('\n').map((l) => `<p>${escape(l) || '<br>'}</p>`).join('');
+/** The message below an answer, the way the interface writes it. */
+const quote = (m) => `<div data-quote><p>On ${escape(fmtFull(m.date))}, ${escape(m.from?.name ? `${m.from.name} <${m.from.email}>` : m.from?.email)} wrote:</p><blockquote>${m.html ?? `<p>${escape(m.preview)}</p>`}</blockquote></div>`;
 
 export function createArrivals(ctx) {
   const { db, store, host, lock } = ctx;
@@ -466,7 +472,8 @@ export function createArrivals(ctx) {
   // --- methods ----------------------------------------------------------------------------------------------------------------
   const plainMail = (m) => m && !LOCAL.includes(m.folder) && m.folder !== 'drafts';
   /** A button in a notification. The message may be gone or changed since the notification was shown. */
-  async function notificationAction({ message, action } = {}) {
+  async function notificationAction({ message, action, text, key } = {}) {
+    if (action === 'reply') return replyTo(message, text, key);
     const what = { archive: 'archive', delete: 'trash', trash: 'trash', read: 'read' }[action];
     if (!what) throw new MailError('unsupported', 'This button is not known to the app.');
     await exclusive(async () => {
@@ -478,6 +485,59 @@ export function createArrivals(ctx) {
     await tidy([message]);
     await count(true);
     return { ok: true };
+  }
+
+  /** An answer typed in a notification. `key` belongs to one press of the button: however often it arrives, one message is sent. */
+  async function replyTo(message, text, key) {
+    const id = key ? `m-${short(`reply\n${key}`)}` : newId('m'), words = clean(text), done = () => store.row(id);
+    if (key && await done()) return { ok: true };
+    if (!words) throw new MailError('invalid', 'There is nothing to send yet. Write a few words and try again.');
+    const m = await store.message(message), account = plainMail(m) && await store.account(m.account);
+    if (!account) throw new MailError('notfound', 'The message you are answering is no longer there. Your answer was not sent.');
+    // What this account sent itself is answered to its recipients.
+    const to = (lower(m.from?.email) === lower(account.email) ? m.to || [] : [m.replyAddress || m.from]).filter((p) => isAddress(p?.email));
+    if (!to.length) throw new MailError('invalid', 'This message has no address to answer to. Your answer was not sent.');
+    // The text is fetched before the lock is taken, because it is saved under the same one. It must not hold up the answer.
+    const full = (await atMost(withText(m).catch((e) => { oops('reply')(e); return null; }), 5000)) || m, real = m.msgid?.includes('@') ? m.msgid : null;
+    const draft = {
+      id, account: account.id, folder: 'outbox', kind: 'reply', replyTo: m.id, thread: m.thread, from: { name: account.name || '', email: account.email }, to, cc: [], bcc: [], attachments: [], categories: [], importance: 'normal',
+      subject: `Re: ${String(m.subject ?? '').replace(/^((re|fw|fwd):\s*)+/i, '')}`, html: `${paragraphs(words)}${account.signature ? `<p><br></p><div data-signature>${account.signature}</div>` : ''}${quote(full)}`, unread: false, sendAt: Date.now(), date: Date.now(),
+      ...(real && { inReplyTo: real, references: [...new Set([...(m.references || []).slice(-10), real])] }),
+    };
+    await exclusive(async () => {
+      if (await done()) return; // the same press, twice at once
+      const now = await store.message(m.id);
+      await ctx.change([{ kind: 'add', c: 'messages', item: draft }, ...(now?.unread ? [{ kind: 'set', c: 'messages', id: m.id, patch: { unread: false } }] : [])], { from: 'engine' });
+    });
+    await tidy([m.id]);
+    await count(true);
+    return { ok: true };
+  }
+
+  /** From now on mail from this sender (or these) goes to Focused or Other, and so does what is in the inbox. null forgets the choice. -> { ops } for Undo */
+  async function alwaysTo({ email, emails = [email], bucket = null } = {}) {
+    const senders = new Set(emails.map(lower).filter(isAddress)), ops = [];
+    if (!senders.size) throw new MailError('invalid', 'This message has no sender to remember.');
+    if (![null, 'focused', 'other'].includes(bucket)) throw new MailError('invalid', 'Mail can go to Focused or to Other.');
+    await exclusive(async () => {
+      const known = new Map((await store.docs('buckets')).map((b) => [b.id, b.bucket ?? null])), list = [];
+      for (const id of senders) {
+        const was = known.get(id) ?? null;
+        if (was === bucket) continue;
+        list.push(!bucket ? { kind: 'remove', c: 'buckets', id } : known.has(id) ? { kind: 'set', c: 'buckets', id, patch: { bucket } } : { kind: 'add', c: 'buckets', item: { id, bucket } });
+        ops.push({ kind: 'set', c: 'buckets', id, patch: { bucket }, old: { bucket: was } });
+      }
+      if (list.length) await ctx.change(list, { from: 'engine' });
+    });
+    if (!bucket) return { ops };
+    const found = [];
+    for (const some of chunks([...senders], 200)) for (const r of await db.all(`SELECT id, json FROM messages WHERE folder = 'inbox' AND deleted = 0 AND (${some.map(() => 'instr(lower(json), ?) > 0').join(' OR ')}) ORDER BY n`, some)) if (some.includes(lower(parse(r.json, {}).from?.email))) found.push(r.id);
+    for (const part of chunks(found, 500)) await exclusive(async () => {
+      const list = (await store.messages(part)).filter((m) => m.folder === 'inbox' && (m.bucket || 'focused') !== bucket).map((m) => ({ kind: 'set', c: 'messages', id: m.id, patch: { bucket }, old: { bucket: m.bucket || 'focused' } }));
+      if (list.length) await ctx.change(list.map(({ old: _, ...op }) => op), { from: 'engine' });
+      ops.push(...list);
+    });
+    return { ops };
   }
 
   /**
@@ -534,7 +594,7 @@ export function createArrivals(ctx) {
       if (url && way.oneClick && await trusted(m, account)) {
         try {
           // Redirects are not followed: the standard forbids them, and they could lead anywhere.
-          const r = await host.http(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click', timeout: 20000, redirect: 'manual' });
+          const r = await host.http(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click', timeout: 20000, redirect: 'manual', limit: 1e6, publicOnly: true });
           if (r.status >= 200 && r.status < 300) return left(m, 'web');
         } catch (e) { if (!(e instanceof MailError)) oops('unsubscribe')(e); problem = e; }
       }
@@ -607,7 +667,7 @@ export function createArrivals(ctx) {
     sort, arrived,
     /** Nothing is being worked on any more. For runs in the background and for tests. */
     async idle() { while (working) await working; await showing; await counted(); await saving; },
-    methods: { runRule, unsubscribe, notificationAction, people },
+    methods: { runRule, unsubscribe, notificationAction, alwaysTo, people },
     /** A pass over an account waits here until its rules, notifications and replies are done. */
     async syncAccount(account, { reason } = {}) {
       await wake();

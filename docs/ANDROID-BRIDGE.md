@@ -30,7 +30,7 @@ Kotlin answers in any order, but what it posts about one socket or transfer keep
 | `file-read` `file-write` `file-remove` | `id[, { "$b" }]` | larger files use binary frames, see below |
 | `file-pick`, `file-save`, `file-open`, `file-share` | as `host.files` | only while the app is visible, else `unsupported` |
 | `file-stream` | `id, "read" \| "write"` | `{ transfer: n }`, see binary frames |
-| `sign-in` | `url, redirect` | the address that came back; `cancelled` or `timeout` (10 minutes) when it did not. A new `sign-in` ends the one before; `sign-in-cancel` (no answer) stops waiting |
+| `sign-in` | `url, redirect` | the address that came back; `cancelled` or `timeout` (10 minutes) when it did not, see "Signing in". A new `sign-in` ends the one before; `sign-in-cancel` (no answer) stops waiting |
 | `redirect-for` | `provider` | |
 | `google-token` | `{ email, scopes, ask, refused }` | `{ accessToken, email, expires }`; `refused` is a token Google did not accept, it is forgotten first. Without `email` and with `ask` the phone shows its account chooser |
 | `resolve` | `name, type` | records in the form of Node's `dns.resolve` |
@@ -42,8 +42,8 @@ Kotlin answers in any order, but what it posts about one socket or transfer keep
 ## Kotlin to engine
 
 `{ "event": name, "data": … }`:
-`ui` (text from the interface), `ui-open` (`{ page: n }`, n grows with each page load, sent before the first `ui` of that page), `ui-closed` (the page is gone, not only out of sight), `online`, `offline`, `resume`, `run` (`{ background: true, reason: 'mail' | 'alarm' | 'notification' }`), `stop` (the run must end now: the engine closes its connections and sends `done`; Kotlin waits at most 5 seconds), `notification` (`{ message, account, action, text, key }`; `text` is what was typed for `reply`; it can come twice after a crash with the same `key`, so the engine remembers the keys it has done and never sends a reply twice; with the app closed Kotlin sends `run` after it),
-`signed-in` (`{ url }`: the browser came back after Android had stopped the app, so nobody is waiting for the answer to `sign-in` any more; what the engine needs to go on must be in its secrets before it calls `sign-in`),
+`ui` (text from the interface), `ui-open` (`{ page: n }`, n grows with each page load, sent before the first `ui` of that page), `ui-closed` (the page is gone, not only out of sight; also when Android stopped the process that drew it), `online`, `offline`, `resume`, `run` (`{ background: true, reason: 'mail' | 'alarm' | 'notification' }`), `stop` (the run must end now: the engine closes its connections and sends `done`; Kotlin waits at most 5 seconds), `notification` (`{ message, account, action, text, key }`; `text` is what was typed for `reply`; it can come twice after a crash with the same `key`, so the engine remembers the keys it has done and never sends a reply twice; with the app closed Kotlin sends `run` after it),
+`signed-in` (`{ url }`: the browser came back and nobody is waiting for the answer to `sign-in` any more, see "Signing in"),
 `open` (`{ message }`), `compose` (`{ to, cc, bcc, subject, body, files: [{ id, name, type, size }] }`), `socket-end` (`{ socket }`), `socket-error` (`{ socket, code, message }`), `sent` (`{ socket, bytes }`, see binary frames), `file-done` (`{ transfer, error? }`).
 
 Codes for sockets: `ENOTFOUND` (no such host), `ECONNREFUSED`, `ETIMEDOUT`, `ENETUNREACH` (no network), `ECONNRESET` (also when the server closes during the handshake), `EPIPE`,
@@ -77,6 +77,19 @@ STARTTLS: the thread that reads the plain socket must have stopped before the ha
 - When the engine page dies by itself, Kotlin loads a new one and then loads the interface again (a new `ui-open`).
 - Kotlin reads (never writes) `accounts` (`id`, `pos`, `json`) and `messages` (`id`, `account`, `folder`, `unread`, `date`, `json`, `deleted`, `snoozed`) for the widget, the names of the notification channels and to skip a background run without accounts.
   For the look without the page (below) also `accounts.private` (`auth`, `user`, `imap`), `folders` (`account`, `role`, `uidnext`), the setting `notifications` in `meta`, and the secret `<account>/password`.
+
+## Signing in
+
+The provider's page opens in a browser tab over the app (Custom Tabs), or in the whole browser when there are no tabs. While it is open Android may stop the app, only the engine's page, or only the screen.
+
+- Before `sign-in` the engine notes in its secrets, under the key `sign-in`, what it needs to go on: `for` (`add`, `again` or `allow`), `service`, `wants`, `provider` or `account`, `email`, `redirect`, `state`, `nonce`, `verifier`, `started`.
+  The note is good for 10 minutes and for one answer. It goes away when the sign-in ends in any way while the app lives, with `cancelSignIn`, and at the next start when it is too old.
+- Kotlin remembers in its settings only which address it waits for and since when. Any other address is dropped.
+- When the engine page and the interface that asked are both still there, the address is the answer to `sign-in`. Otherwise Kotlin sends `signed-in` as soon as an interface has spoken. The engine compares `state`, removes the note, exchanges the code and tells the interface (`signedIn` in `docs/ARCHITECTURE.md`).
+- Any app can send such an address. One with a wrong or used `state` is refused and changes nothing: the note stays, and Kotlin still passes on the right one. (Only when the app is alive and waits, it ends the sign-in, because coming back to the app has closed the provider's page.) After 10 minutes the engine says that it took too long; after an hour Kotlin drops the address.
+- The address holds a code that opens the mailbox. Neither side logs it.
+- Closing the page without signing in: Android does not tell, but the app comes to the front without an answer. After a tab the wait ends 1.5 seconds later with `cancelled`. From a whole browser the person may have come back for a look, so there the app must stay in front for a minute.
+- Google accounts of the phone (`google-token`) need no browser and no note. When Android stops the app under Google's own question, the person taps again; what was allowed stays allowed.
 
 ## When the background page does not start
 

@@ -194,19 +194,23 @@ export function webviewHost(bridge, hello = {}, services = {}) {
   const wake = wakeTimes({ db, fire, alarm: (at) => tell('alarm', at) });
 
   /** One request, without following a redirect. */
-  async function request(u, { method, headers, body, timeout }) {
+  async function request(u, { method, headers, body, timeout, limit, publicOnly }) {
     if (u.protocol !== 'https:' && !isLocal(u)) throw new MailError('refused', 'This address does not use a secure connection.');
+    if (publicOnly && isLocal(u)) throw new MailError('refused', 'The app does not open addresses in your own network for a message.');
     const text = body == null || typeof body === 'string' || body instanceof URLSearchParams ? body?.toString() ?? null : null;
     let timer;
     const late = new Promise((_, reject) => { timer = setTimeout(() => reject({ code: 'timeout' }), timeout + 15000); }); // Kotlin keeps the time; this is for the case that it cannot answer
     try {
-      const r = await Promise.race([ask('http', { url: u.href, method, headers, body: body == null || text !== null ? text : { $b: toBase64(asBytes(body)) }, timeout, redirect: 'manual' }), late]);
-      return { status: r.status, headers: Object.fromEntries(Object.entries(r.headers || {}).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(', ') : String(v)])), body: await Promise.race([bridge.bytesOf(r.body), late]) };
+      const r = await Promise.race([ask('http', { url: u.href, method, headers, body: body == null || text !== null ? text : { $b: toBase64(asBytes(body)) }, timeout, redirect: 'manual', ...(limit !== undefined && { limit }), ...(publicOnly && { publicOnly }) }), late]);
+      const answer = { status: r.status, headers: Object.fromEntries(Object.entries(r.headers || {}).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(', ') : String(v)])), body: await Promise.race([bridge.bytesOf(r.body), late]) };
+      if (answer.body.length > limit) throw { code: 'toobig' }; // eslint-disable-line no-throw-literal
+      return answer;
     } catch (e) {
       if (e.code === 'timeout' || e.code === 'ETIMEDOUT') throw new MailError('timeout', `${u.hostname} did not answer in time.`, { cause: e });
       if (e.code === 'tls' || /CERT|SIGNATURE|SSL/.test(e.code || '')) throw new MailError('tls', `The certificate of ${u.hostname} is not valid.`, { cause: e, retry: false });
       if (e.code === 'invalid') throw new MailError('invalid', `The request to ${u.hostname} could not be sent.`, { cause: e });
-      if (e.code === 'toobig') throw new MailError('toobig', `The answer of ${u.hostname} is too big for this device.`, { cause: e });
+      if (e.code === 'toobig') throw new MailError('toobig', `The answer of ${u.hostname} is too large.`, { cause: e });
+      if (e.code === 'refused') throw new MailError('refused', e.message, { cause: e });
       throw new MailError('offline', `Could not reach ${u.hostname}.`, { cause: e });
     } finally { clearTimeout(timer); late.catch(() => {}); }
   }
@@ -215,15 +219,15 @@ export function webviewHost(bridge, hello = {}, services = {}) {
     platform: 'android', version: hello.version || '0', services: { ...services, ...hello.services }, db,
     net: { connect: bridge.connect },
     /** Redirects are followed here, with the rules a browser has, so that Kotlin's web library makes no difference. */
-    async http(url, { method = 'GET', headers = {}, body, timeout = 30000, redirect = 'follow' } = {}) {
+    async http(url, { method = 'GET', headers = {}, body, timeout = 30000, redirect = 'follow', limit, publicOnly } = {}) {
       let u = new URL(url), send = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
       if (typeof body === 'string' && !send['content-type']) send['content-type'] = 'text/plain;charset=UTF-8';
       if (body instanceof URLSearchParams && !send['content-type']) send['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
       const end = Date.now() + timeout;
       for (let hops = 0; ; hops++) {
-        const r = await request(u, { method, headers: send, body, timeout: Math.max(1, end - Date.now()) });
+        const r = await request(u, { method, headers: send, body, timeout: Math.max(1, end - Date.now()), limit, publicOnly });
         const to = [301, 302, 303, 307, 308].includes(r.status) && r.headers.location;
-        if (!to || redirect === 'manual') return r;
+        if (!to || redirect === 'manual' || publicOnly) return r;
         if (redirect === 'error' || hops >= 20) throw new MailError('offline', `Could not reach ${u.hostname}.`);
         let target;
         try { target = new URL(to, u); } catch { throw new MailError('offline', `Could not reach ${u.hostname}.`); }

@@ -20,6 +20,28 @@ const lost = (name) => new MailError('notfound', name ? `The file “${name}” 
 const acts = (name, type) => runs(name, type) || /^(x?html?|shtml?|xht|mht|mhtml|svgz?|xsl|docm|dotm|xlsm|xltm|xlam|xlsb|pptm|potm|ppsm|ppam|sldm|iqy|one|onepkg)$/.test(extension(name));
 const parse = (s) => { try { return JSON.parse(s) || {}; } catch { return {}; } };
 
+/**
+ * Which file of a message that was read whole is which of the files its list entry has. A server may write names in another
+ * way or number the parts differently. What cannot be told for certain is left out: a wrong file is worse than none.
+ * -> Map of file -> known file
+ */
+function pairFiles(m, files, more) {
+  const listed = m.attachments || [], known = [...listed, ...(m.inline || [])], shown = files.filter((f) => !f.inline), out = new Map();
+  if (more && !known.some((k) => k.id === more.id)) known.push(more);
+  const taken = new Set(), left = () => known.filter((k) => !taken.has(k)), open = () => files.filter((f) => !out.has(f)), pair = (f, k) => { out.set(f, k); taken.add(k); };
+  const at = new Map([...shown.entries(), ...listed.entries()].map(([i, x]) => [x, i])), groups = (list, key) => { const g = new Map(); for (const x of list) { const k = key(x); if (k) g.set(k, g.has(k) ? null : x); } return g; };
+  // From the surest sign to the weakest. A sign that two files share says nothing.
+  for (const key of [(x) => x.id, (x) => x.part && `${x.part}\n${x.name}`, (x) => lower(x.cid), (x) => at.has(x) && `${at.get(x)}\n${x.name}`, (x) => x.name]) {
+    const there = groups(open(), key);
+    for (const [k, x] of groups(left(), key)) if (x && there.get(k)) pair(there.get(k), x);
+  }
+  if (shown.length === listed.length) { // as many as expected, so the rest is told by the order
+    const a = shown.filter((f) => !out.has(f)), b = listed.filter((k) => !taken.has(k));
+    if (a.length === b.length) a.forEach((f, i) => pair(f, b[i]));
+  }
+  return out;
+}
+
 export function createContent(ctx) {
   const { host, db, store, lock } = ctx;
   const files = createFiles(ctx), timers = new Set(), skip = new Map();
@@ -110,9 +132,8 @@ export function createContent(ctx) {
     const raw = await ctx.parts.sync.raw(id);
     if (!raw?.length) return null;
     const r = await content.parse(raw), plain = ({ bytes: _, inline: __, ...f }) => f;
-    // Files that were already known keep their ids: the interface may be showing them.
-    const old = new Map((m.attachments || []).map((a, i) => [`${a.name}\n${i}`, a])), shown = r.files.filter((f) => !f.inline);
-    shown.forEach((f, i) => { const o = old.get(`${f.name}\n${i}`); if (o) f.id = o.id; });
+    const shown = r.files.filter((f) => !f.inline);
+    for (const [f, old] of pairFiles(m, r.files)) f.id = old.id; // the interface may be showing them
     let room = 20e6;
     for (const f of r.files) if (f.bytes.length && (room -= f.bytes.length) >= 0) await files.keep(id, f, f.bytes);
     return { ...r, attachments: shown.map(plain), inline: r.files.filter((f) => f.inline).map(plain), headers: r.headers, facts: r.entry };
@@ -191,9 +212,8 @@ export function createContent(ctx) {
   async function fromWhole(row, meta) {
     const raw = await ctx.parts.sync.raw(row.id);
     if (!raw?.length) return null;
-    const all = (await readMessage(raw)).files, at = (row.json.attachments || []).findIndex((a) => a.id === meta.id), shown = all.filter((f) => !f.inline);
-    const hit = all.find((f) => f.id === meta.id) || all.find((f) => meta.part && f.part === meta.part && f.name === meta.name) || (meta.cid && all.find((f) => lower(f.cid) === lower(meta.cid))) || (shown[at]?.name === meta.name ? shown[at] : shown.filter((f) => f.name === meta.name).length === 1 && shown.find((f) => f.name === meta.name));
-    return hit ? hit.bytes : null;
+    for (const [f, old] of pairFiles(row.json, (await readMessage(raw)).files, meta)) if (old.id === meta.id) return f.bytes;
+    return null;
   }
 
   /** What may be shown as what: the first bytes decide, not the label. Pages and scripts are only ever text. */

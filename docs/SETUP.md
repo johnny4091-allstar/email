@@ -97,6 +97,7 @@ For each new version:
    node tools/release.mjs sign dist/windows/Aerogram-Setup-1.4.2.exe --notes "Faster search."
    node tools/release.mjs sign android/app/build/outputs/apk/release/app-release.apk --notes "Faster search."
    ```
+   With `--testers` the apps of everyone who did not switch on test versions refuse it, whatever the update server says; it can never go to everyone then. Versions you took back belong into `config/updates.json` as `"withdrawn": ["1.4.1"]`, and are signed along.
    It refuses a package of another version, a test build and a key the apps do not know. The result is a folder `dist/release-windows-1.4.2/`; `node tools/release.mjs check <folder>` looks at it again.
 4. Install it on one computer of your own and try it.
 5. Upload the folder on the admin page and give it to a few people first, then to all.

@@ -1,0 +1,18 @@
+/* The page where people download the apps. */
+.page { max-width: 880px; margin: 0 auto; padding: 56px 20px 48px; }
+.page > header { display: grid; justify-items: center; gap: 10px; padding-bottom: 36px; text-align: center; text-shadow: 0 0 14px rgb(6 14 34 / .8); }
+.page h1 { font-size: 36px; letter-spacing: -.02em; }
+.page > header p { max-width: 44ch; font-size: 17px; }
+.gets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); background: var(--paper); border-radius: 12px; }
+.get { padding: 28px 28px 24px; }
+.get + .get { border-left: 1px solid var(--line); }
+.get h2 { font-size: 22px; margin-bottom: 16px; }
+.get h3 { font-size: 15px; margin: 22px 0 6px; }
+.get .btn { width: 100%; min-height: 48px; font-size: 16px; }
+.get .facts { margin-top: 12px; color: var(--mute); }
+.get .notes { white-space: pre-line; }
+.get ol { padding-left: 1.3em; list-style: decimal; }
+.get li + li { margin-top: 4px; }
+.get details { margin-top: 20px; color: var(--mute); }
+.get summary { cursor: pointer; width: max-content; min-height: 28px; color: var(--link); }
+@media (max-width: 719px) { .page { padding-top: 36px; } .get { padding: 24px 20px; } .get + .get { border-left: 0; border-top: 1px solid var(--line); } }

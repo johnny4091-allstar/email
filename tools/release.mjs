@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
-import { APP, keyId, readConfig, readRelease, SIGNED } from '../engine/src/updates.js';
+import { APP, compareVersions, keyId, readConfig, readRelease, SIGNED } from '../engine/src/updates.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), CONFIG = join(ROOT, 'config', 'updates.json');
 const HELP = `Makes and checks releases of Aerogram.
@@ -18,6 +18,7 @@ const HELP = `Makes and checks releases of Aerogram.
 
   --key <file>          where the signing key is, instead of ${join(homedir(), '.aerogram', 'release-key.pem')}
   --notes-file <file>   what is new, from a text file
+  --testers             only for people who switched on test versions: the apps of all others refuse it, whatever the server says
   --out <folder>        where the release folder goes, instead of dist/
 
 The passphrase is asked for. On a build machine it comes from the variable AEROGRAM_RELEASE_PASSPHRASE.`;
@@ -138,13 +139,14 @@ export function readApk(zip) {
     signed: zip.toString('latin1', directory - 16, directory) === 'APK Sig Block 42',
   };
 }
+const PLAIN = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 const codeOf = (version) => { const [a, b, c] = version.split('.').map(Number); return a * 1e6 + b * 1e3 + c; };
 async function hashOf(file) { const hash = createHash('sha512'); for await (const part of createReadStream(file)) hash.update(part); return hash.digest('base64'); }
 
 /** `says`: where the wanted version comes from. */
 async function describe(file, version, says = 'package.json') {
   const name = basename(file), bytes = await readFile(file).catch(() => stop(`There is no file ${file}`)), wrong = (what) => stop(`${name} is ${what}, but ${says} says ${version}. Build it again, or correct the version.`);
-  if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(version)) stop(`The version ${version} in ${says} must look like 1.4.2. A test version is a normal version that only the channel "beta" gets.`);
+  if (!PLAIN.test(version)) stop(`The version ${version} in ${says} must look like 1.4.2. A test version is a normal version that only the channel "beta" gets.`);
   if (/\.apk$/i.test(name)) {
     const apk = readApk(bytes);
     if (apk.app !== APP) stop(`${name} is ${apk.app}, not ${APP}.`);
@@ -163,13 +165,18 @@ async function describe(file, version, says = 'package.json') {
 }
 
 // --- sign and check -------------------------------------------------------------------------------------------------
-const configured = async () => readConfig(JSON.parse(await readFile(CONFIG, 'utf8').catch(() => stop('config/updates.json is missing. Without it the apps you build cannot be updated. Copy config/updates.example.json and fill it in.')))) || stop('config/updates.json has no https address or no key, so the apps you build cannot be updated.');
+async function configured() {
+  const config = JSON.parse(await readFile(CONFIG, 'utf8').catch(() => stop('config/updates.json is missing. Without it the apps you build cannot be updated. Copy config/updates.example.json and fill it in.')));
+  return { ...(readConfig(config) || stop('config/updates.json has no https address or no key, so the apps you build cannot be updated.')), withdrawn: config.withdrawn ?? [] };
+}
+/** The versions you took back go into every new release, so that nobody can offer them to people again. */
+const takenBack = ({ withdrawn }, version) => (Array.isArray(withdrawn) && withdrawn.length <= 200 && withdrawn.every((v) => PLAIN.test(v) && compareVersions(v, version) < 0) ? withdrawn : stop(`"withdrawn" in config/updates.json must be a list of versions below ${version}, like ["1.4.2"].`));
 async function sign([file], options) {
   if (!file) stop(HELP);
   const notes = options['notes-file'] ? await readFile(options['notes-file'], 'utf8') : options.notes;
   if (!notes?.trim()) stop('Say what is new, in words people understand: --notes "…"');
   if (notes.length > 5000) stop('The notes are too long. Keep them below 5000 characters.');
-  const { version } = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')), { name, ...kind } = await describe(file, version), config = await configured();
+  const { version } = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')), { name, ...kind } = await describe(file, version), config = await configured(), withdrawn = takenBack(config, version);
   const folder = join(resolve(options.out || join(ROOT, 'dist')), `release-${kind.platform}-${version}`);
   if (existsSync(folder)) stop(`${folder} is there already. A version that is out must never change. If it was not used yet, delete the folder and sign again.`);
   const key = await openKey(options), raw = rawPublic(key);
@@ -177,6 +184,7 @@ async function sign([file], options) {
   const manifest = Buffer.from(JSON.stringify({
     format: 1, app: APP, platform: kind.platform, arch: kind.arch, version, code: codeOf(version),
     file: { name, size: (await stat(file)).size, sha512: await hashOf(file) },
+    ...(options.testers && { channel: 'beta' }), ...(withdrawn.length && { withdrawn }),
     system: kind.system, date: `${new Date().toISOString().slice(0, 19)}Z`, notes: notes.replace(/\r\n?/g, '\n').trim(),
   }));
   const signature = signBytes(null, Buffer.concat([Buffer.from(SIGNED), manifest]), key);
@@ -198,13 +206,15 @@ async function check([folder]) {
   const inside = await describe(file, release.version, 'release.json');
   if (inside.platform !== release.platform || release.app !== APP) stop('The release is signed for another platform or another app.');
   say(`Aerogram ${release.version} for ${release.platform === 'windows' ? 'Windows' : 'Android'}, ${(size / 1e6).toFixed(1)} MB, signed ${release.date} with your key ${JSON.parse(text).key}. Signature, size and hash are right.`);
+  if (release.channel === 'beta') say('Only for testers: the apps of all others refuse it. For everybody, build and sign a higher version without --testers.');
+  if (release.withdrawn) say(`Taken back, so the apps no longer accept: ${release.withdrawn.join(', ')}`);
 }
 
 async function main([command, ...rest]) {
   const options = {}, plain = [];
   for (let i = 0; i < rest.length; i++) {
     const name = /^--(key|notes|notes-file|out)$/.exec(rest[i])?.[1];
-    if (name) options[name] = rest[++i] ?? stop(`Something is missing after --${name}`); else if (rest[i].startsWith('--')) stop(/pass/i.test(rest[i]) ? 'The passphrase is never given as an argument, because other programs can read it there.' : HELP); else plain.push(rest[i]);
+    if (name) options[name] = rest[++i] ?? stop(`Something is missing after --${name}`); else if (rest[i] === '--testers') options.testers = true; else if (rest[i].startsWith('--')) stop(/pass/i.test(rest[i]) ? 'The passphrase is never given as an argument, because other programs can read it there.' : HELP); else plain.push(rest[i]);
   }
   const run = { keys, sign, check }[command];
   if (!run) { say(HELP); if (command && command !== 'help' && command !== '--help') process.exitCode = 1; return; }

@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import { nodeHost } from '../host/node.js';
 import { openDb } from '../src/db.js';
 import { keyedLock, MailError, sleep } from '../src/util.js';
-import { APP, compareVersions, createUpdates, fits, inShare, isVersion, keyId, readConfig, readRelease, SIGNED } from '../src/updates.js';
+import { APP, askServer, compareVersions, createUpdates, fits, inShare, isVersion, keyId, readConfig, readRelease, SIGNED } from '../src/updates.js';
 
 const DAY = 864e5, QUARTER = 9e5;
 const pair = () => { const { publicKey, privateKey } = generateKeyPairSync('ed25519'), raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32); return { raw, id: createHash('sha256').update(raw).digest('hex').slice(0, 16), privateKey }; };
@@ -27,7 +27,10 @@ async function setup({ version = '0.1.0', shell = {}, answer = null, dir = mkdte
   const x = { answer, asked: [], events: [], did: [], logs: [], online, clock, status: null, dir };
   const server = http.createServer((q, s) => {
     x.asked.push(q.url);
+    x.headers = q.headers;
     if (x.wait) return void x.wait.then(() => reply(s));
+    if (x.endless) { const more = () => { while (!s.destroyed && s.write('x'.repeat(65536)) && (x.sent += 65536)); }; x.sent = 0; s.on('drain', more).on('close', () => { x.closed = true; }); return void more(); }
+    if (x.leads) return void s.writeHead(302, { location: x.leads }).end();
     reply(s);
   });
   const reply = (s) => { const body = x.answer && (typeof x.answer === 'string' ? x.answer : JSON.stringify(x.answer)); s.writeHead(x.status || (body ? 200 : 204)); s.end(body || undefined); };
@@ -43,7 +46,7 @@ async function setup({ version = '0.1.0', shell = {}, answer = null, dir = mkdte
   const part = createUpdates(ctx, { now: () => Date.now() + x.clock, random: () => 0, pace: { first: 5, poll: 5, patience: 4, open: 40, ...pace } });
   const states = () => x.events.map(([, d]) => d.state).filter((s, i, all) => s !== all[i - 1]);
   const until = async (state) => { for (let i = 0; i < 400; i++) { const v = await part.methods.update(); if (v.state === state) return v; await sleep(5); } assert.fail(`never ${state}, but ${(await part.methods.update()).state}: ${(await part.methods.update()).error}`); };
-  return Object.assign(x, { part, host, db, states, until, ...part.methods, saved: () => db.meta('updates'), async stop() { await part.stop(); await sleep(5); host.db.close(); server.close(); server.closeAllConnections(); } });
+  return Object.assign(x, { part, host, db, config: host.update?.config, states, until, ...part.methods, saved: () => db.meta('updates'), async stop() { await part.stop(); await sleep(5); host.db.close(); server.close(); server.closeAllConnections(); } });
 }
 
 test('versions are ordered as semver.org says', () => {
@@ -240,6 +243,88 @@ test('in trouble: says so, and asks later and later', async () => {
   x.answer = null; x.status = 500;
   assert.equal((await x.checkUpdate()).state, 'ready', 'a server in trouble does not take away what is here');
   await x.stop();
+});
+
+test('an answer without an end is not read to its end, and nobody is sent elsewhere', async () => {
+  const x = await setup(), other = await setup();
+  x.endless = true;
+  const t = Date.now(), v = await x.checkUpdate();
+  assert.deepEqual([v.state, /does not understand/.test(v.error), Date.now() - t < 5000, x.sent < 2e7], ['failed', true, true, true]);
+  assert.equal(x.headers['accept-encoding'], 'identity', 'a small answer that unpacks to a large one is not asked for');
+  x.endless = false; x.leads = `${other.config.url}/apply?dns=evil`;
+  assert.equal((await x.checkUpdate()).state, 'failed');
+  assert.deepEqual(other.asked, [], 'a redirect is not followed: it could lead into the home network');
+  await x.stop(); await other.stop();
+});
+
+test('the package may lie on this computer only when the server does', async () => {
+  const me = { platform: 'windows', channel: 'stable', arch: 'x64', system: '10.0', version: '0.1.0' }, says = (file, url) => askServer(async () => ({ status: 200, body: Buffer.from(JSON.stringify({ ...offer(manifest()), file })) }), readConfig({ ...config, url }), me);
+  assert.equal((await says('http://127.0.0.1:9/a.exe', 'http://127.0.0.1:8')).release.version, '0.2.0');
+  for (const file of ['http://127.0.0.1:9/a.exe', 'http://192.168.1.1/a.exe', 'file:///a.exe', null]) await assert.rejects(says(file, 'https://updates.example'), /does not understand/);
+});
+
+test('signed for testers, or taken back: a server that was taken over cannot give it to everybody', async () => {
+  const x = await setup({ answer: offer(manifest('0.3.0', { channel: 'beta' })) });
+  assert.match((await x.checkUpdate()).error, /test version/);
+  await x.setUpdates({ channel: 'beta' }); await x.until('ready');
+  await x.setUpdates({ channel: 'stable' }); await x.until('failed');
+  // 0.4.0 says that 0.3.1 was taken back. This device is not in the share, but it has read that, and keeps it in mind.
+  x.answer = offer(manifest('0.4.0', { withdrawn: ['0.3.1', 7] }), { percent: 0 }); x.did.length = 0;
+  x.clock = DAY; x.host.fire('online'); await x.part.start(); await x.until('idle');
+  await x.stop();
+  const y = await setup({ dir: x.dir, answer: offer(manifest('0.3.1')) });
+  assert.deepEqual([(await y.checkUpdate()).state, (await y.update()).version, y.did], ['idle', null, []]);
+  y.answer = offer(manifest('0.4.1', { withdrawn: ['0.3.1', '0.4.0'] }), { percent: 0, before: offer(manifest('0.4.0'), { before: offer(manifest('0.3.2')) }) });
+  y.clock = 2 * DAY; await y.part.start();
+  assert.equal((await y.until('ready')).version, '0.3.2', 'the newer manifest speaks about the older ones in the same answer');
+  await y.stop();
+});
+
+test('while a new version goes to a few, all others get the one before', async () => {
+  const old = (more) => offer(manifest('0.2.0'), { notes: 'The one before', ...more }), next = (more) => offer(manifest('0.3.0'), { percent: 0, before: old(), ...more });
+  const x = await setup({ answer: old() });
+  await x.part.start(); await x.until('ready');
+  const later = async () => { const n = x.asked.length; x.clock += DAY; x.host.fire('online'); for (let i = 0; i < 200 && x.asked.length === n; i++) await sleep(5); await sleep(20); return x.update(); };
+  x.answer = next();
+  let v = await later();
+  assert.deepEqual([v.state, v.version, v.notes, x.did.length, x.held.version], ['ready', '0.2.0', 'The one before', 1, '0.2.0'], 'what was loaded stays');
+  assert.equal('before' in (await x.saved()).offer, false);
+  x.answer = next({ percent: 100, before: undefined }); await later();
+  assert.equal((await x.until('ready')).version, '0.3.0');
+  await x.stop();
+
+  // Nothing loaded yet; the second one is not for all either; and a version nobody is offered any more goes.
+  const y = await setup({ answer: next({ before: old({ percent: 0, before: offer(manifest('0.1.5')) }) }) });
+  await y.part.start();
+  assert.equal((await y.until('ready')).version, '0.1.5');
+  y.answer = next({ before: undefined }); y.clock = DAY; y.host.fire('online');
+  v = await y.until('idle'); assert.deepEqual([v.version, y.held], [null, null]);
+  y.answer = next(); assert.equal((await y.checkUpdate()).version, '0.3.0', 'who asks gets the newest'); await y.until('ready');
+  y.clock = 2 * DAY; y.host.fire('online'); await sleep(40); assert.equal((await y.update()).version, '0.3.0', 'and keeps it');
+  await y.stop();
+
+  // Each offer is checked by itself: one that does not fit does not spoil the others.
+  const z = await setup({ version: '0.2.0', answer: next({ before: undefined }) });
+  z.answer = { ...next(), signature: '' }; assert.match((await z.checkUpdate()).error, /signature/, 'the one before is not newer than this one');
+  await z.stop();
+  const w = await setup({ answer: { ...next(), signature: '' } }); assert.equal((await w.checkUpdate()).version, '0.2.0'); await w.until('ready');
+  let deep = old(); for (let i = 0; i < 40; i++) deep = next({ before: deep }); w.answer = deep; w.did.length = 0;
+  assert.equal((await w.checkUpdate()).version, '0.3.0'); await w.stop();
+});
+
+test('a package that is gone is loaded again', async () => {
+  const x = await setup({ answer: offer(manifest()) });
+  await x.checkUpdate(); await x.until('ready'); await x.stop();
+  const y = await setup({ dir: x.dir, shell: { has: async () => false, failed: async () => ({ version: '0.2.0', times: 1, at: Date.now() }) } });
+  assert.deepEqual([(await y.update()).state, y.held.file], ['failed', null]);
+  await y.installUpdate(); assert.equal((await y.until('ready')).error, '', 'the fresh one can be tried');
+  assert.equal(y.held.alone, false);
+  await y.stop();
+  const z = await setup({ dir: x.dir, answer: offer(manifest()), clock: 0.5 * DAY, shell: { has: async () => false } });
+  await z.part.start(); await sleep(60);
+  assert.deepEqual([(await z.update()).state, z.asked, z.did], ['available', [], []], 'not at every start of the app');
+  z.clock = 1.6 * DAY; z.host.fire('online'); await z.until('ready');
+  await z.stop();
 });
 
 test('never more than one question in a quarter of an hour, also over restarts', async () => {

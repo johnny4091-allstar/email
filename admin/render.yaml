@@ -10,8 +10,8 @@ services:
     branch: claude/festive-feynman-akt4n5
     autoDeployTrigger: "off"
     buildCommand: node --version
-    # Until the owner has an own address, the one Render gives is used.
-    startCommand: AEROGRAM_ADMIN_URL="${AEROGRAM_ADMIN_URL:-$RENDER_EXTERNAL_URL}" exec node server.mjs
+    # Without AEROGRAM_ADMIN_URL the server uses the address Render gives.
+    startCommand: exec node server.mjs
     healthCheckPath: /health
     disk:
       name: data
@@ -22,7 +22,8 @@ services:
         value: 24.24.0
       - key: HOST
         value: 0.0.0.0
+      # Render stands behind Cloudflare, which writes the visitor's address into this header. Compare it once under Settings, The server.
       - key: AEROGRAM_ADMIN_PROXY
-        value: "1"
+        value: cf-connecting-ip
       - key: AEROGRAM_ADMIN_DATA
         value: /var/data/updates

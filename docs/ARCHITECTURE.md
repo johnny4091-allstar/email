@@ -24,6 +24,7 @@ One interface and one mail engine, wrapped by a small shell for each platform.
 | `engine/host/node.js` | Host for Windows and for tests |
 | `engine/host/webview.js` | Host for Android: passes calls to Kotlin |
 | `desktop/`, `android/` | The shells |
+| `admin/` | The update server and its admin page. Runs on its own, see `ADMIN.md` |
 | `tools/build.mjs` | Bundles the engine and copies the interface into each shell |
 | `tools/testserver/` | A real mail provider on this machine, for tests |
 | `config/services.json` | Client ids for signing in with Google, Microsoft and Yahoo |

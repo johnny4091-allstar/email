@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createPrivateKey } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
@@ -75,6 +75,18 @@ test('an installer becomes a release that the apps accept', async () => {
   assert.equal((await run(['check', folder])).code, 0);
   writeFileSync(join(folder, m.file.name), Buffer.concat([readFileSync(join(folder, m.file.name)), Buffer.from('x')]));
   await refused(['check', folder], /not the file that was signed/);
+});
+
+test('for testers only, and which versions were taken back', async () => {
+  const out = join(root, 'tests'), file = join(root, 'config/updates.json'), config = readFileSync(file, 'utf8'), write = (withdrawn) => writeFileSync(file, JSON.stringify({ ...JSON.parse(config), withdrawn }));
+  const signed = async (...more) => { const r = await run(['sign', installer('0.2.0'), '--notes', 'x', '--out', out, ...more]); assert.equal(r.code, 0, r.err); const json = JSON.parse(readFileSync(join(out, 'release-windows-0.2.0/release.json'), 'utf8')); rmSync(out, { recursive: true }); return [JSON.parse(Buffer.from(json.manifest, 'base64')), r.out]; };
+  let [m, says] = await signed();
+  assert.deepEqual(['channel' in m, 'withdrawn' in m, /testers/.test(says)], [false, false, false]);
+  write(['0.1.8', '0.1.9']);
+  [m, says] = await signed('--testers');
+  assert.deepEqual([m.channel, m.withdrawn], ['beta', ['0.1.8', '0.1.9']]); assert.match(says, /Only for testers/); assert.match(says, /0\.1\.8, 0\.1\.9/);
+  for (const list of [['0.2.0'], ['0.3.0'], ['soon'], '0.1.8', Array.from({ length: 201 }, (_, i) => `0.1.${i}`)]) { write(list); await refused(['sign', installer('0.2.0'), '--notes', 'x', '--out', out], /"withdrawn"/); }
+  writeFileSync(file, config);
 });
 
 test('what would strand people is refused before it is signed', async () => {

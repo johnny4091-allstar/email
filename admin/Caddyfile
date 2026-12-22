@@ -1,0 +1,10 @@
+{$DOMAIN} {
+	# Take away the # of the next five lines to let only your own network open the admin page. Apps and the download page stay open to all.
+	# @others {
+	#	path /admin /admin/*
+	#	not remote_ip 203.0.113.7
+	# }
+	# respond @others 404
+
+	reverse_proxy updates:8080
+}

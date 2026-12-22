@@ -58,7 +58,7 @@ const host = nodeHost({
   },
 });
 host.cancelSignIn = () => closeDoor(new MailError('cancelled', 'Signing in was stopped.'));
-host.update = windowsUpdates({ ...update, version, config: UPDATES, busy: () => !!door, ask: (file, to) => ask('update-install', file, to) }); // eslint-disable-line no-undef -- filled in by tools/build.mjs
+host.update = windowsUpdates({ ...update, version, config: UPDATES, busy: () => !!door, ask: (...job) => ask('update-install', ...job) }); // eslint-disable-line no-undef -- filled in by tools/build.mjs
 
 // --- the interface --------------------------------------------------------------------------------------
 let online = true, ui = null, engine = null;

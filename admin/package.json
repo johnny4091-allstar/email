@@ -1,0 +1,12 @@
+{
+  "name": "aerogram-updates",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Update server and admin page of Aerogram",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --no-warnings --test \"test/*.test.js\""
+  }
+}

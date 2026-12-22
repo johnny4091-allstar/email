@@ -11,16 +11,15 @@
 //   not --force-run   it starts the app only when all went well, and without our arguments
 import { spawn as spawnNode, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, open, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { askServer, compareVersions, readConfig } from '../engine/src/updates.js';
+import { askServer, compareVersions, isLocal, readConfig } from '../engine/src/updates.js';
 import { MailError, sleep } from '../engine/src/util.js';
 
 const MINUTE = 60000, STALL = MINUTE, NEXT = 'next.json', JOB = 'job.json';
 const json = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
-const isLocal = (u) => u.protocol === 'http:' && u.hostname === '127.0.0.1';
 
 /** How this copy of the app gets new versions: 'self' when our installer put it here, 'page' for the portable program and anything else. */
 export const wayOf = ({ packaged, exe = process.execPath, env = process.env, platform = process.platform }) => (platform === 'win32' && packaged && !env.PORTABLE_EXECUTABLE_FILE && existsSync(join(dirname(exe), `Uninstall ${basename(exe, '.exe')}.exe`)) ? 'self' : 'page');
@@ -37,7 +36,18 @@ export async function needRoom(folders, bytes) {
   }
 }
 async function hashOf(path, hash = createHash('sha512')) { for await (const part of createReadStream(path, { highWaterMark: 1 << 20 })) hash.update(part); return hash; }
-/** Right before it is started: is this still the file that was signed? */
+/** The same in one go, for the last look before the installer starts: nothing else happens in between. */
+function isSigned(path, { size, sha512 }) {
+  let file;
+  try {
+    const hash = createHash('sha512'), part = Buffer.allocUnsafe(1 << 22);
+    let have = 0;
+    file = openSync(path, 'r');
+    for (let n; have <= size && (n = readSync(file, part)); have += n) hash.update(part.subarray(0, n));
+    return have === size && hash.digest('base64') === sha512;
+  } catch { return false; } finally { if (file !== undefined) closeSync(file); }
+}
+/** Before the app closes for it: is this still the file that was signed, and is there room? */
 async function inspect(path, { size, sha512 }, exe) {
   const s = await stat(path).catch(() => null);
   if (!s?.isFile()) throw new MailError('notfound', 'The downloaded version is no longer there. Aerogram loads it again.');
@@ -69,12 +79,23 @@ export async function checkPublisher(file, names, options) {
 }
 
 // --- for the engine: host.update ----------------------------------------------------------------------------------------
-/** `ask(file, version)` tells the main process to end the app and start the installer. `run` and `get` are there for tests. */
+/** `ask(file, version, { size, sha512 })` tells the main process to end the app and start the installer. `run` and `get` are there for tests. */
 export function windowsUpdates({ folder, version, exe = process.execPath, how, mode = '', system, arch = process.arch, config, ask, busy = () => false, run, get = fetch }) {
   const at = (name) => join(folder, name), names = [config?.publisher ?? []].flat();
   const drop = (name) => rm(at(name), { recursive: true, force: true }).catch(() => {}); // what is in use goes next time
   const tidy = async (keep) => { for (const name of await readdir(folder).catch(() => [])) if (!keep.includes(name)) await drop(name); };
 
+  /** Redirects are followed here, one by one: whoever runs the server must not make every app send requests into the home network. */
+  async function follow(url, options) {
+    const local = isLocal(new URL(url));
+    for (let to = new URL(url), hops = 0; ; hops++) {
+      if (to.protocol !== 'https:' && !(local && isLocal(to))) throw new MailError('refused', 'The address of the new version is not secure, so it was not loaded.', { retry: false });
+      const r = await get(to.href, { ...options, redirect: 'manual' }), next = [301, 302, 303, 307, 308].includes(r.status) && r.headers.get('location');
+      if (!next || hops === 5) return r;
+      await r.body?.cancel();
+      to = new URL(next, to);
+    }
+  }
   /** Appends to what is there already when the server can continue a file. Resolves with the hash. */
   async function fetchTo(path, url, { size, progress, signal }) {
     let have = (await stat(path).catch(() => ({ size: 0 }))).size;
@@ -87,9 +108,7 @@ export function windowsUpdates({ folder, version, exe = process.execPath, how, m
       alive();
       let hash = have ? await hashOf(path) : createHash('sha512');
       if (have < size) {
-        const r = await get(url, { headers: { 'accept-encoding': 'identity', ...(have && { range: `bytes=${have}-` }) }, signal: AbortSignal.any([signal, stall.signal]) });
-        const last = new URL(r.url || url);
-        if (last.protocol !== 'https:' && !isLocal(last)) throw new MailError('refused', 'The address of the new version is not secure, so it was not loaded.', { retry: false });
+        const r = await follow(url, { headers: { 'accept-encoding': 'identity', ...(have && { range: `bytes=${have}-` }) }, signal: AbortSignal.any([signal, stall.signal]) });
         const goesOn = r.status === 206 && r.headers.get('content-range')?.startsWith(`bytes ${have}-`);
         if (!goesOn && r.status !== 200) { if (r.status === 416 || r.status === 206) await rm(path, { force: true }); throw new MailError('server', 'The new version could not be loaded. Aerogram tries again later.'); }
         if (!goesOn) { have = 0; hash = createHash('sha512'); }
@@ -140,7 +159,8 @@ export function windowsUpdates({ folder, version, exe = process.execPath, how, m
       await mkdir(folder, { recursive: true, mode: 0o700 }); await writeFile(at(NEXT), JSON.stringify({ name: basename(job.file), version: job.version, channel: job.channel }));
       return true;
     },
-    async install(file, release) { await inspect(file, release.file, exe); await ask(file, release.version); },
+    has: async (file) => existsSync(file),
+    async install(file, release) { await inspect(file, release.file, exe); await ask(file, release.version, { size: release.file.size, sha512: release.file.sha512 }); },
     async failed() { const job = json(at(JOB)); return job && compareVersions(job.version, version) > 0 ? { version: job.version, times: job.times, at: job.at } : null; },
   };
 }
@@ -154,7 +174,14 @@ export function windowsUpdates({ folder, version, exe = process.execPath, how, m
 export function updater({ folder, version, exe = process.execPath, mode = '', system, arch = process.arch, config, get = fetch, start = spawnNode, env = process.env, log = () => {} }) {
   const at = (name) => join(folder, name), known = readConfig(config);
   const alive = (pid) => { try { return !!pid && process.kill(pid, 0); } catch { return false; } };
-  const http = async (url, { headers }) => { const r = await get(url, { headers, signal: AbortSignal.timeout(4000) }); return { status: r.status, body: new Uint8Array(await r.arrayBuffer()) }; };
+  /** Like host.http: reads no more than `limit`. */
+  async function http(url, { headers, redirect, limit }) {
+    const stop = new AbortController(), parts = [];
+    const r = await get(url, { headers, redirect, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(4000)]) });
+    let size = 0;
+    for await (const part of r.body ?? []) { size += part.length; if (size > limit) { stop.abort(); throw new MailError('toobig', 'The answer is too large.'); } parts.push(part); }
+    return { status: r.status, body: Buffer.concat(parts) };
+  }
   return {
     /** Before anything else is started. 'no': go on. 'wait': an installer is at work and starts the app itself, so end. Else a job for begin(). */
     async atStart(args = []) {
@@ -165,28 +192,37 @@ export function updater({ folder, version, exe = process.execPath, mode = '', sy
       try {
         // Asked once more: a version that was taken back since is not installed. Without an answer the app simply starts.
         const got = await askServer(http, known, { platform: 'windows', channel: next.channel, version, arch, system });
-        if (got?.release.version !== next.version) return 'no';
-        const file = at(basename(next.name));
-        await inspect(file, got.release.file, exe);
-        return { file, version: next.version, hidden: args.includes('--hidden') };
+        let one = got; // while a newer version goes to a few devices, this one is still for all others
+        while (one && one.release.version !== next.version) one = one.before;
+        if (!one) return 'no';
+        const file = at(basename(next.name)), { size, sha512 } = one.release.file;
+        try { await inspect(file, { size, sha512 }, exe); } catch (e) { if (e.code === 'refused') rmSync(file, { force: true }); throw e; }
+        return { file, version: next.version, size, sha512, hidden: args.includes('--hidden') };
       } catch (e) { log('warn', `update at start: ${e.message}`); return 'no'; }
     },
-    /** Starts the installer, which outlives the app. Afterwards the app starts again, the new version or, when it failed, the old one. Call it last. */
-    begin({ file, version: to, hidden = false }) {
+    /**
+     * Starts the installer, which outlives the app. Afterwards the app starts again, the new version or, when it failed, the old one. Call it last.
+     * False: this is not the signed file any more, because somebody exchanged it since the engine looked. Nothing was started, so the old app has to go on.
+     */
+    begin({ file, version: to, size, sha512, hidden = false }) {
       const old = json(at(JOB)), job = { version: to, times: old?.version === to ? old.times + 1 : 1, at: Date.now() };
       const note = (more) => { try { mkdirSync(folder, { recursive: true }); writeFileSync(at(JOB), JSON.stringify({ ...job, ...more })); } catch (e) { log('error', `update: ${e.message}`); } };
       note(); rmSync(at(NEXT), { force: true }); // one try, then the engine decides anew
+      if (!isSigned(file, { size, sha512 })) { log('error', 'update: the package is not the one that was signed, so it was not started'); try { rmSync(file, { force: true }); } catch { /* in use */ } return false; }
       const flags = ['/S', '--updated', mode === 'all' ? '/allusers' : mode === 'CurrentUser' ? '/currentuser' : ''].filter(Boolean).join(' ');
       // The paths are in the environment, so no character in them can mean anything to cmd. If the app is gone, the installer runs once more where the person sees it.
-      const line = `start "" /wait "%AEROGRAM_SETUP%" ${flags} & if exist "%AEROGRAM_APP%" (start "" "%AEROGRAM_APP%" --updated${hidden ? ' --hidden' : ''}) else (start "" "%AEROGRAM_SETUP%")`;
+      // By then time has passed, so Windows' own tools compare the hash again. When it is another file, the page for loading by hand opens.
+      const tool = (name) => `%SystemRoot%\\System32\\${name}.exe`, again = `${tool('certutil')} -hashfile "%AEROGRAM_SETUP%" SHA512 | ${tool('findstr')} /i "%AEROGRAM_SHA512%" >nul && start "" "%AEROGRAM_SETUP%"${known?.page ? ' || start "" "%AEROGRAM_PAGE%"' : ''}`;
+      const line = `start "" /wait "%AEROGRAM_SETUP%" ${flags} & if exist "%AEROGRAM_APP%" (start "" "%AEROGRAM_APP%" --updated${hidden ? ' --hidden' : ''}) else (${again})`;
       const windows = env.SystemRoot || 'C:\\Windows';
       const child = start(join(windows, 'System32', 'cmd.exe'), ['/d', '/v:off', '/s', '/c', `"${line}"`], {
         detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, cwd: windows, // not in the app's folder, which is about to be replaced
-        env: { ...env, AEROGRAM_SETUP: file, AEROGRAM_APP: exe },
+        env: { ...env, SystemRoot: windows, AEROGRAM_SETUP: file, AEROGRAM_APP: exe, AEROGRAM_SHA512: Buffer.from(sha512, 'base64').toString('hex'), AEROGRAM_PAGE: known?.page ?? '' },
       });
       child.on('error', (e) => log('error', `update: the installer did not start: ${e.message}`));
       child.unref();
       note({ pid: child.pid });
+      return true;
     },
   };
 }

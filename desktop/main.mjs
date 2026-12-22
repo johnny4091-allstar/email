@@ -87,7 +87,7 @@ const ANSWERS = {
     return problem ? { opened: false, reason: 'No program on this computer opens this kind of file. You can save it instead.' } : { opened: true };
   },
   async focus() { showWindow(); },
-  async 'update-install'(file, version) { leaving = { file, version, hidden: !win?.isVisible() }; setImmediate(() => app.quit()); },
+  async 'update-install'(file, version, signed) { leaving = { ...signed, file, version, hidden: !win?.isVisible() }; setImmediate(() => app.quit()); },
 };
 const ORDERS = {
   browse, log, broken: (message) => { dialog.showErrorBox('Aerogram cannot open your mailbox', `${message}\n\nYour mail on the server is not affected.`); },
@@ -253,8 +253,8 @@ ipcMain.handle('print', async (e, html, title) => { // a window without scripts 
 Menu.setApplicationMenu(null); // its keys would reload the page or close it
 app.whenReady().then(async () => {
   const job = await updates.atStart(process.argv);
-  if (job !== 'no') {
-    if (job !== 'wait') { if (!job.hidden) new Notification({ title: 'Aerogram is being updated', body: 'It opens by itself in a moment.', silent: true, icon: join(HERE, 'icons', 'icon.png') }).show(); updates.begin(job); }
+  if (job === 'wait' || (job !== 'no' && updates.begin(job))) {
+    if (job !== 'wait' && !job.hidden) new Notification({ title: 'Aerogram is being updated', body: 'It opens by itself in a moment.', silent: true, icon: join(HERE, 'icons', 'icon.png') }).show();
     setTimeout(() => app.exit(0), 300); // time for the notification to leave
     return;
   }
@@ -279,7 +279,9 @@ app.whenReady().then(async () => {
   setInterval(() => toEngine({ kind: 'online', online: net.isOnline() }), 5000);
 });
 app.on('activate', showWindow);
-app.on('will-quit', () => { if (leaving) updates.begin(leaving); }); // the engine has ended by now
+app.on('will-quit', () => { // the engine has ended by now
+  if (leaving && !updates.begin(leaving)) app.relaunch({ args: ['--updated', ...(leaving.hidden ? ['--hidden'] : [])] }); // not the signed file any more: this version goes on, and says so
+});
 app.on('window-all-closed', () => { if (!settings.tray) app.quit(); });
 app.on('before-quit', (e) => {
   if (!engine) { quitting = true; return; }

@@ -21,11 +21,18 @@ async function setup() {
   const server = http.createServer((q, s) => {
     x.asked.push([q.url, q.headers.range || null]);
     if (q.url.startsWith('/v1/')) {
+      x.headers = q.headers;
+      if (x.endless) { const more = () => { while (!s.destroyed && s.write('x'.repeat(65536))); }; s.on('drain', more); return void more(); }
+      if (x.leads) return void s.writeHead(302, { location: x.leads }).end();
       if (x.down) return void s.writeHead(500).end();
       if (!x.offered) return void s.writeHead(204).end();
-      const m = Buffer.from(JSON.stringify({ format: 1, app: APP, platform: 'windows', arch: 'x64', version: '0.2.0', code: 2000, file: { name: NAME, size: PACKAGE.length, sha512: sha(PACKAGE) }, system: '10.0', date: '2026-12-22T20:00:00Z', notes: 'New' }));
-      return void s.end(JSON.stringify({ manifest: m.toString('base64'), signature: sign(null, Buffer.concat([Buffer.from(SIGNED), m]), privateKey).toString('base64'), key: keyId(raw), file: `${x.url}/files/x`, percent: x.percent, important: false, minimum: null }));
+      const offer = (version, more) => {
+        const m = Buffer.from(JSON.stringify({ format: 1, app: APP, platform: 'windows', arch: 'x64', version, code: 2000, file: { name: NAME, size: PACKAGE.length, sha512: sha(PACKAGE) }, system: '10.0', date: '2026-12-22T20:00:00Z', notes: 'New' }));
+        return { manifest: m.toString('base64'), signature: sign(null, Buffer.concat([Buffer.from(SIGNED), m]), privateKey).toString('base64'), key: keyId(raw), file: `${x.url}/files/x`, percent: x.percent, important: false, minimum: null, ...more };
+      };
+      return void s.end(JSON.stringify(x.newer ? offer('0.3.0', { percent: 5, before: offer('0.2.0') }) : offer('0.2.0')));
     }
+    if (x.hops) { x.hops--; return void s.writeHead(302, { location: x.leads || q.url }).end('moved'); }
     if (x.status) return void s.writeHead(x.status).end();
     const from = x.whole ? 0 : Number(/bytes=(\d+)-/.exec(q.headers.range || '')?.[1] || 0), body = x.file.subarray(from);
     s.writeHead(from ? 206 : 200, from ? { 'content-range': `bytes ${from}-${x.file.length - 1}/${x.file.length}` } : {});
@@ -91,12 +98,28 @@ test('a file that is not the signed one never stays', async () => {
   for (const name of ['../evil.exe', 'a.bat', 'C:\\a.exe', '-a.exe']) await assert.rejects(x.load(up, { name }), /not a Windows program/);
   const stop = new AbortController(); stop.abort(); x.status = null;
   await assert.rejects(x.load(up, { signal: stop.signal }));
-  await assert.rejects(x.load(x.make({ get: async () => ({ url: 'http://files.example/x', status: 200, headers: new Headers(), body: [] }) })), /not secure/);
+});
+
+test('where a file host leads is looked at before anybody is asked there', async () => {
+  const x = await setup(), up = x.make(), router = await setup();
+  x.hops = 5; await x.load(up);
+  await up.hold(null); x.hops = 6; await assert.rejects(x.load(up), (e) => e.code === 'server'); x.hops = 0;
+  x.cut = 300000; await assert.rejects(x.load(up)); x.hops = 1; await x.load(up);
+  assert.match(x.asked.at(-1)[1], /^bytes=\d+-$/, 'goes on where it stopped, also behind a redirect');
+  await up.hold(null); x.hops = 1; x.leads = router.url.replace('127.0.0.1', 'localhost'); // plain http to another place
+  await assert.rejects(x.load(up), (e) => e.code === 'refused' && /not secure/.test(e.message)); assert.deepEqual(router.asked, []);
+  // From https there is no way to plain http, not even on this computer.
+  const asked = [], leads = (to) => x.make({ get: async (url, o) => { asked.push([url, o.redirect]); return url === 'https://files.example/x' ? new Response('', { status: 302, headers: { location: to } }) : new Response(PACKAGE); } });
+  const from = (up2) => up2.download('https://files.example/x', { name: NAME, size: PACKAGE.length, sha512: sha(PACKAGE) });
+  for (const to of ['http://192.168.1.1/reboot', `${router.url}/reboot`, 'file:///C:/x.exe']) await assert.rejects(from(leads(to)), /not secure/);
+  assert.equal(asked.length, 3); assert.equal(asked[0][1], 'manual');
+  await from(leads('https://cdn.example/y')); assert.equal(asked.at(-1)[0], 'https://cdn.example/y');
+  await assert.rejects(x.make().download('http://192.168.1.1/x', { name: NAME, size: 1, sha512: '' }), /not secure/);
 });
 
 test('right before the start the file is compared again', async () => {
   const x = await setup(), up = x.make(), file = await x.load(up), release = { version: '0.2.0', file: { size: PACKAGE.length, sha512: sha(PACKAGE) } };
-  await up.install(file, release); assert.deepEqual(x.told, [[file, '0.2.0']]);
+  await up.install(file, release); assert.deepEqual(x.told, [[file, '0.2.0', release.file]]);
   writeFileSync(file, Buffer.concat([PACKAGE.subarray(1), Buffer.from('x')]));
   await assert.rejects(up.install(file, release), (e) => e.code === 'refused');
   await assert.rejects(up.install(join(x.folder, 'gone.exe'), release), (e) => e.code === 'notfound');
@@ -104,15 +127,30 @@ test('right before the start the file is compared again', async () => {
   await assert.rejects(needRoom([x.dir], 6e13), (e) => e.code === 'quota' && /60000 GB/.test(e.message)); // unpacking needs room as well
 });
 
+test('while the app closes the file may be exchanged: then nothing is started, and it is told', async () => {
+  const x = await setup(), up = x.make(), file = await x.load(up), size = PACKAGE.length, sha512 = sha(PACKAGE), other = Buffer.from(PACKAGE);
+  other[9] ^= 1;
+  for (const [body, more] of [[other], [PACKAGE.subarray(1)], [Buffer.concat([PACKAGE, other])], [PACKAGE, { sha512: undefined, size: undefined }], [null]]) {
+    if (body) writeFileSync(file, body);
+    assert.equal(x.main().begin({ file, version: '0.2.0', size, sha512, ...more }), false);
+    assert.deepEqual([x.started, await up.has(file)], [[], false], 'the wrong file does not stay');
+  }
+  const failed = await up.failed(); assert.deepEqual([failed.version, failed.times], ['0.2.0', 5]);
+  writeFileSync(file, PACKAGE); assert.equal(await up.has(file), true);
+  assert.equal(x.main().begin({ file, version: '0.2.0', size, sha512 }), true); assert.equal(x.started.length, 1);
+});
+
 test('the installer is started so that the app comes back whatever happens', async () => {
-  const x = await setup(), main = x.main({ env: { SystemRoot: 'C:\\Windows', Path: 'x' } });
-  main.begin({ file: 'C:\\Users\\Tom & Ann 100%\\a^b\\Setup.exe', version: '0.2.0', hidden: true });
+  const x = await setup(), main = x.main({ env: { SystemRoot: 'C:\\Windows', Path: 'x' } }), file = join(x.dir, "Tom & Ann 100% a^b.exe"), signed = { file, version: '0.2.0', size: PACKAGE.length, sha512: sha(PACKAGE) };
+  writeFileSync(file, PACKAGE);
+  assert.equal(main.begin({ ...signed, hidden: true }), true);
   const [[program, args, options]] = x.started;
   assert.match(program, /^C:\\Windows.System32.cmd\.exe$/);
-  assert.deepEqual(args, ['/d', '/v:off', '/s', '/c', '"start "" /wait "%AEROGRAM_SETUP%" /S --updated /currentuser & if exist "%AEROGRAM_APP%" (start "" "%AEROGRAM_APP%" --updated --hidden) else (start "" "%AEROGRAM_SETUP%")"']);
-  assert.deepEqual([options.detached, options.stdio, options.windowsHide, options.windowsVerbatimArguments, options.cwd, options.env.AEROGRAM_SETUP, options.env.AEROGRAM_APP, options.env.Path], [true, 'ignore', true, true, 'C:\\Windows', 'C:\\Users\\Tom & Ann 100%\\a^b\\Setup.exe', x.exe, 'x']);
-  x.main({ mode: 'all' }).begin({ file: 'x', version: '0.2.0' }); assert.match(x.started[1][1][4], /\/S --updated \/allusers & .*--updated\) else/);
-  x.main({ mode: '' }).begin({ file: 'x', version: '0.2.0' }); assert.match(x.started[2][1][4], /\/S --updated & if/);
+  assert.deepEqual(args, ['/d', '/v:off', '/s', '/c', '"start "" /wait "%AEROGRAM_SETUP%" /S --updated /currentuser & if exist "%AEROGRAM_APP%" (start "" "%AEROGRAM_APP%" --updated --hidden) else (%SystemRoot%\\System32\\certutil.exe -hashfile "%AEROGRAM_SETUP%" SHA512 | %SystemRoot%\\System32\\findstr.exe /i "%AEROGRAM_SHA512%" >nul && start "" "%AEROGRAM_SETUP%" || start "" "%AEROGRAM_PAGE%")"']);
+  assert.deepEqual([options.detached, options.stdio, options.windowsHide, options.windowsVerbatimArguments, options.cwd, options.env.AEROGRAM_SETUP, options.env.AEROGRAM_APP, options.env.Path], [true, 'ignore', true, true, 'C:\\Windows', file, x.exe, 'x']);
+  assert.deepEqual([options.env.AEROGRAM_SHA512, options.env.AEROGRAM_PAGE], [createHash('sha512').update(PACKAGE).digest('hex'), 'https://www.example/get']);
+  x.main({ mode: 'all' }).begin(signed); assert.match(x.started[1][1][4], /\/S --updated \/allusers & .*--updated\) else/);
+  x.main({ mode: '', config: { ...x.config, page: undefined } }).begin(signed); assert.match(x.started[2][1][4], /\/S --updated & if .*&& start "" "%AEROGRAM_SETUP%"\)"$/);
   const failed = await x.make().failed();
   assert.deepEqual([failed.version, failed.times], ['0.2.0', 3]);
   assert.equal(await x.make({ version: '0.2.0' }).failed(), null, 'it worked');
@@ -122,12 +160,15 @@ test('at the start of the app: only what is still on offer and still the signed 
   const x = await setup(), up = x.make(), main = x.main(), file = await x.load(up), job = { file, version: '0.2.0', channel: 'beta', alone: true };
   assert.equal(await main.atStart([]), 'no', 'nothing prepared');
   await up.hold(job);
-  assert.deepEqual(await main.atStart(['--hidden']), { file, version: '0.2.0', hidden: true });
+  assert.deepEqual(await main.atStart(['--hidden']), { file, version: '0.2.0', hidden: true, size: PACKAGE.length, sha512: sha(PACKAGE) });
   assert.equal(x.asked.at(-1)[0], '/v1/windows/beta?v=0.1.0', 'not counted as a new day');
   assert.equal(await main.atStart(['mailto:a@b.example']), 'no'); assert.equal(await main.atStart(['--updated']), 'no');
   x.offered = false; assert.equal(await main.atStart([]), 'no', 'taken back');
   x.offered = true; x.down = true; assert.equal(await main.atStart([]), 'no', 'no answer'); x.down = false;
-  const damaged = Buffer.from(PACKAGE); damaged[5] ^= 1; writeFileSync(file, damaged); assert.equal(await main.atStart([]), 'no'); writeFileSync(file, PACKAGE);
+  const t = Date.now(); x.endless = true; assert.equal(await main.atStart([]), 'no'); assert.ok(Date.now() - t < 2000, 'an answer without an end'); x.endless = false;
+  const router = await setup(); x.leads = `${router.url}/apply`; assert.equal(await main.atStart([]), 'no'); assert.deepEqual([router.asked, x.headers['accept-encoding']], [[], 'identity']); x.leads = null;
+  x.newer = true; assert.equal((await main.atStart([])).version, '0.2.0', 'a newer one goes to a few, this one to all others'); x.newer = false;
+  const damaged = Buffer.from(PACKAGE); damaged[5] ^= 1; writeFileSync(file, damaged); assert.equal(await main.atStart([]), 'no'); assert.equal(await up.has(file), false, 'so that it is loaded again'); writeFileSync(file, PACKAGE);
   assert.equal(await x.main({ version: '0.2.0' }).atStart([]), 'no', 'installed meanwhile'); assert.equal(await x.main({ config: null }).atStart([]), 'no');
   // One try; while its installer is at work a second start ends at once, afterwards the app starts as usual.
   x.pid = process.pid; main.begin(await main.atStart([]));

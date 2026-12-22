@@ -1,5 +1,6 @@
 // Read-only questions about the data: what is in a folder, how messages group into conversations, counts.
 import { matches, parseQuery, sizeOf } from './search.js';
+export { sizeOf };
 
 export const ROLES = [
   { id: 'inbox', name: 'Inbox', icon: 'inbox' },

@@ -77,6 +77,12 @@ test('the snapshot holds the newest messages of a folder and whole conversations
   assert.ok(!s.messages.some((m) => m.id === 'm1'));
   assert.equal(s.counts.a1.inbox.total, 452);
 });
+test('unread mail in the inbox is also counted for each tab', async () => {
+  const { store, mail } = await setup(), before = (await store.counts()).a1.inbox.parts;
+  await store.apply([mail('c1', { unread: true, bucket: 'other', tab: 'promotions' }), mail('c2', { unread: true }), mail('c3', { unread: false, bucket: 'other' }), mail('c4', { unread: true, bucket: 'other', folder: 'archive' })], { from: 'server' });
+  const { parts } = (await store.counts()).a1.inbox, more = (k) => (parts[k] || 0) - (before?.[k] || 0);
+  assert.deepEqual([more('other'), more('focused'), more('promotions'), more('primary')], [1, 1, 1, 1]);
+});
 test('a text for a message that is not there is kept when it says where it belongs, and never lost without a word', async () => {
   const { db, store, sent, logs } = await setup();
   const draft = { account: 'a1', folder: 'drafts', from: { name: 'Alice', email: 'alice@aurora.test' }, to: [], subject: 'Plan', html: '<p>All of it</p>', date: 3000 };

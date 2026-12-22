@@ -102,7 +102,6 @@ class Notices(private val app: App) {
         app.prefs.edit().putInt(UNREAD, unread).apply()
         if (unread == 0 && before != 0) manager.activeNotifications.filter { it.tag?.startsWith(SUMMARY) == true }.forEach { if (mine(it.notification.group ?: "").isEmpty()) post.cancel(it.tag, ONE) }
         Widget.refresh(app)
-        app.screen?.mailArrived()
     }
 
     fun allowed() = post.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 || app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)

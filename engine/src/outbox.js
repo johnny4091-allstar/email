@@ -52,7 +52,7 @@ export function createOutbox(ctx) {
 
   /** Tell the person, also when the app is not in front of them. */
   async function say(text, { title, message, account } = {}) {
-    ctx.emit('toast', { text });
+    ctx.emit('toast', { text, ...(message && { message }) });
     if (title && (await store.settings()).notifications !== false) await Promise.resolve(host.notify({ id: `send-${message || newId('n')}`, title, body: text, account, message })).catch((e) => oops('notify', e));
   }
   /** One run at a time per key. Asked again meanwhile: it runs once more. */

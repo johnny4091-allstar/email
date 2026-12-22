@@ -26,7 +26,7 @@ Then build the apps again.
 
 Adds Gmail without an app password, plus Google Calendar and Contacts.
 
-1. Make a project at [console.cloud.google.com](https://console.cloud.google.com) and enable the CalDAV API and the People API.
+1. Make a project at [console.cloud.google.com](https://console.cloud.google.com) and enable the Google Calendar API and the People API.
 2. Fill in the branding page (name, logo, support address, home page, privacy policy). The home page and policy must be on a domain you own.
 3. Create an OAuth client of type **Desktop app**. Its id and secret go under `google.desktop`. Google [does not treat this secret as secret](https://developers.google.com/identity/protocols/oauth2), but asks not to publish it.
 4. Create an OAuth client of type **Android** with package `app.aerogram.mail` and the [SHA-1 of your signing key](https://developer.android.com/identity/authorization). Its id goes under `google.android`. With Play App Signing, use the SHA-1 shown in Play Console and make a second client for builds you sign yourself.

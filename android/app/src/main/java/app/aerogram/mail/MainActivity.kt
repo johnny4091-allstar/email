@@ -257,11 +257,6 @@ class MainActivity : ComponentActivity(), Face {
     }
 
     // --- asked at a sensible moment -----------------------------------------------------------------------------------------
-    /** Mail has come in and the person is looking at it: now it is clear what notifications are for. Asked once. */
-    fun mailArrived() {
-        if (!shown || Build.VERSION.SDK_INT < 33 || app.notices.allowed() || app.prefs.getBoolean(ASKED, false)) return
-        app.threads.execute { if (runCatching { app.accounts() }.getOrDefault(emptyList()).isNotEmpty()) app.main.post { if (shown && !app.prefs.getBoolean(ASKED, false)) askNotifications {} } }
-    }
     /** The phone keeps the app from working in the background: say what that means and where to change it. Again only after a month. */
     private fun limits() {
         if (Background.freedom(this) != "blocked" || System.currentTimeMillis() - app.prefs.getLong(WARNED, 0) < 30 * 86_400_000L) return

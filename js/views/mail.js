@@ -441,7 +441,7 @@ const wantsPictures = (m) => (m.html == null ? !!m.hasRemote : backend ? /data-r
 /** May they be shown? In Junk and where it looks like a scam only when the person says so for this one message. */
 const showsPictures = (m, s = state.settings) => !!m.showImages || (!(backend && (m.folder === 'junk' || m.phishing)) && (s.images === 'always' || (s.imageSenders || []).includes(m.from.email)));
 /** Apps: hand the message to the printer of the system. */
-async function print({ id, from, subject }) {
+export async function print({ id, from, subject }) {
   const m = await withBody(byId('messages', id));
   if (!m) return;
   let done = () => {}, on = true;

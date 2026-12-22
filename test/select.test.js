@@ -118,6 +118,8 @@ test('Focused and Other, or tabs, split the inbox only', () => {
   const s = world(list, { inboxStyle: 'focused' });
   assert.ok(hasTabs(s, screen()) && !hasTabs(s, screen({ query: 'x' })) && !hasTabs(s, screen({ loc: { account: 'all', folder: 'archive' } })));
   assert.equal(tabUnread(s, screen(), 'other'), 1);
+  const known = { ...s, counts: Object.fromEntries(s.accounts.map((a, i) => [a.id, i ? {} : { inbox: { unread: 40, total: 900, parts: { focused: 10, other: 30 } } }])) };
+  assert.equal(tabUnread(known, screen(), 'other'), 30 + s.messages.filter((m) => m.unread && m.folder === 'inbox' && m.bucket === 'other' && m.account !== s.accounts[0].id).length, 'apps: unread mail that is not loaded counts too');
   assert.equal(tabUnread(s, screen(), 'focused'), 1);
 });
 

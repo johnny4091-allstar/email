@@ -1,7 +1,7 @@
 // Keyboard shortcuts, the command palette, and the menus for moving, categorising and snoozing mail.
 import { html, cx, Icon, IconBtn, Btn, Avatar, ProviderMark, Segmented, Field, DialogHead, openMenu, openDialog, promptDialog, layersOpen, toast, PHONE, useState, useEffect, useLayoutEffect, useMemo, useRef } from '../lib/ui.js';
 import { state, ui, setUI, setSettings, useApp, byId, undo as undoLast, canUndo } from '../store.js';
-import { ROLES, conversations, threadMessages, customFolders, isSnoozed, knownPeople } from '../select.js';
+import { ROLES, TABS, conversations, threadMessages, customFolders, hasTabs, isSnoozed, knownPeople } from '../select.js';
 import { DAY, at, laterPresets, fmtStamp, fmtWhen, toDateInput, toTimeInput, fromInputs } from '../lib/dates.js';
 import * as act from '../actions.js';
 import { backend, platform } from '../backend.js';
@@ -109,13 +109,16 @@ const menuFor = (items, label) => ({ rows }) => {
 };
 /** For mail that cannot be moved or snoozed: the action itself says why, instead of a menu that leads nowhere. */
 const unless = (can, why, run) => (ctx) => { if (ctx.rows.length && !can(ctx.rows).length) why(ctx.rows); else return run(ctx); };
+/** In the apps a folder has more mail than is loaded: marking all as read is then done by the engine. */
+const wholeFolder = () => !ui.query.trim() && ui.filter === 'all' && !ui.loc.category && !['flagged', 'snoozed'].includes(ui.loc.folder);
+const tabPart = () => (!hasTabs(state, ui) ? null : state.settings.inboxStyle === 'focused' ? { bucket: ui.tab === 'other' ? 'other' : 'focused' } : { tab: TABS.some((t) => t.id === ui.tab) ? ui.tab : 'primary' });
 const go = (folder) => ({ showView }) => { act.goTo({ account: ui.loc.account, folder }); showView('mail'); };
 const view = (id) => ({ showView }) => showView(id);
 
 // --- menus shared with the mail view ----------------------------------------------------------------
-const pathOf = (f, all) => { const p = f.parent && all.find((x) => x.id === f.parent && x.account === f.account); return p ? `${p.name} / ${f.name}` : f.name; };
+const pathOf = (f, all) => { const p = f.parent && all.find((x) => x.id === f.parent && x.account === f.account); return p ? `${pathOf(p, all)} / ${f.name}` : f.name; };
 const accountsOf = (rowIds) => { const ids = new Set(act.messagesOf(rowIds).map((id) => byId('messages', id).account)); return state.accounts.filter((a) => ids.has(a.id)); };
-const foldersOf = (a) => { const own = customFolders(state, a.id); return own.filter((f) => !f.parent || !own.some((p) => p.id === f.parent)).flatMap((f) => [f, ...own.filter((k) => k.parent === f.id)]).map((f) => ({ id: f.id, account: a, path: pathOf(f, own) })); };
+const foldersOf = (a) => { const own = customFolders(state, a.id); const under = (f) => [f, ...own.filter((k) => k.parent === f.id).flatMap(under)]; return own.filter((f) => !f.parent || !own.some((p) => p.id === f.parent)).flatMap(under).map((f) => ({ id: f.id, account: a, path: pathOf(f, own) })); };
 /** Folders the rows can go to, without the one they are all in already. */
 function destinations(rowIds) {
   const from = new Set(act.messagesOf(rowIds).map((id) => { const m = byId('messages', id); return isSnoozed(m) ? 'snoozed' : m.folder; })), only = from.size === 1 ? [...from][0] : null;
@@ -337,7 +340,8 @@ const LOOKS = [
   ['conversations', 'Conversations', 'threads group messages', [[true, 'Grouped', 'message-square', 'on'], [false, 'Separate messages', 'list', 'off ungrouped']]],
   ['keys', 'Shortcut set', 'keyboard hotkeys', [['outlook', 'Outlook', 'keyboard'], ['gmail', 'Gmail', 'keyboard']]],
 ];
-const PREFS = [['general', 'General', 'look density notifications spacing'], ['mail', 'Mail', 'inbox style reading pane pictures swipe'], ['accounts', 'Accounts', 'signature automatic replies out of office vacation provider'], ['compose', 'Writing', 'undo send delay attachment reminder'], ['categories', 'Categories', 'labels tags colours'], ['rules', 'Rules', 'filters automatic'], ['templates', 'Templates', 'canned quick parts'], ['junk', 'Junk and blocked', 'spam block senders'], ['calendar', 'Calendar', 'week start working hours'], ['keys', 'Keyboard', 'shortcuts hotkeys']];
+const PREFS = [['general', 'General', 'look density notifications spacing'], ['mail', 'Mail', 'inbox style reading pane pictures swipe'], ['accounts', 'Accounts', 'signature automatic replies out of office vacation provider'], ['compose', 'Writing', 'undo send delay attachment reminder'], ['categories', 'Categories', 'labels tags colours'], ['rules', 'Rules', 'filters automatic'], ['templates', 'Templates', 'canned quick parts'], ['junk', 'Junk and blocked', 'spam block senders'], ['calendar', 'Calendar', 'week start working hours'], ['keys', 'Keyboard', 'shortcuts hotkeys'],
+  ...(backend ? [['device', 'This device', 'notifications start background battery default app'], ['about', 'About', 'version licences privacy updates']] : [])];
 
 const newTask = () => {
   if (['flagged', 'planned'].includes(ui.taskList)) setUI({ taskList: 'myday' });
@@ -401,7 +405,7 @@ function paletteItems(rows) {
   for (const c of state.categories) add('go2', { id: `in-${c.id}`, label: c.name, hint: 'Category', dot: c.color, words: 'go to label tag', run: () => visit({ account: 'all', folder: 'category', category: c.id }) });
   for (const l of state.taskLists) add('go2', { id: `list-${l.id}`, label: l.name, hint: 'Task list', dot: l.color, words: 'to do go', run: () => { setUI({ taskList: l.id, taskId: null }); show('todo'); } });
 
-  add('do2', { id: 'allread', label: 'Mark everything in this list as read', icon: 'check-check', words: 'all', run: () => act.markRead(order(), true) });
+  add('do2', { id: 'allread', label: 'Mark everything in this list as read', icon: 'check-check', words: 'all', run: () => (backend && wholeFolder() ? act.readAll(ui.loc, tabPart()) : act.markRead(order(), true)) });
   for (const [folder, name] of [['trash', 'Deleted'], ['junk', 'Junk']]) add('do2', { id: `empty-${folder}`, label: `Empty ${name}`, icon: 'trash-2', words: 'delete clear folder', run: () => act.emptyFolder({ account: 'all', folder }) });
   add('do2', { id: 'side', label: 'Show or hide folders', icon: 'panel-left', words: 'side pane collapse', run: () => (matchMedia('(max-width: 1079px)').matches ? setUI({ drawer: !ui.drawer }) : act.toggleSide()) });
   add('do2', { id: 'account', label: 'Add account', icon: 'plus', words: 'gmail outlook yahoo icloud imap mailbox connect', run: () => openAddAccount() });

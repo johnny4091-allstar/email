@@ -45,8 +45,12 @@ export function createStore({ db, emit, log = () => {} }) {
     /** Unread and total per folder, counted from the device and corrected by the server's own numbers for older mail. */
     async counts() {
       const out = {};
-      const put = (a, f, unread, total) => { (out[a] ??= {})[f] = { unread, total }; };
+      const put = (a, f, unread, total) => { (out[a] ??= {})[f] = { ...out[a][f], unread, total }; };
       for (const r of await db.all('SELECT account, folder, SUM(unread) AS u, COUNT(*) AS t FROM messages WHERE deleted = 0 GROUP BY account, folder')) put(r.account, r.folder, r.u, r.t);
+      for (const r of await db.all("SELECT account, COALESCE(json_extract(json, '$.bucket'), 'focused') AS bucket, COALESCE(json_extract(json, '$.tab'), 'primary') AS tab, COUNT(*) AS u FROM messages WHERE folder = 'inbox' AND unread = 1 AND deleted = 0 GROUP BY 1, 2, 3")) { // for the tabs above the inbox
+        const parts = (out[r.account].inbox.parts ??= {});
+        for (const k of [r.bucket, r.tab]) parts[k] = (parts[k] || 0) + r.u;
+      }
       for (const f of await db.all('SELECT account, ui, total, unseen FROM folders WHERE complete = 0 AND total IS NOT NULL')) {
         const have = out[f.account]?.[f.ui];
         put(f.account, f.ui, Math.max(have?.unread || 0, f.unseen || 0), Math.max(have?.total || 0, f.total || 0));

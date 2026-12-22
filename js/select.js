@@ -187,7 +187,17 @@ function beyond(state, loc, what) {
 export function tabUnread(state, ui, tab) {
   const { tabs } = tallyOf(state), key = [ui.loc.account, ui.loc.folder, ui.loc.category || '', state.settings.inboxStyle, tab].join('\n');
   if (!tabs.has(key)) tabs.set(key, state.messages.filter((m) => m.unread && inLoc(m, ui.loc) && inTab(m, state, tab)).length);
-  return tabs.get(key);
+  return tabs.get(key) + (state.counts && ui.loc.folder === 'inbox' && !ui.loc.category ? beyondTab(state, ui.loc, tab) : 0);
+}
+/** The same as beyond(), for one tab of the inbox. */
+function beyondTab(state, loc, tab) {
+  const { at, tabs } = tallyOf(state);
+  return state.accounts.filter((a) => loc.account === 'all' || a.id === loc.account).reduce((sum, a) => {
+    const known = state.counts[a.id]?.inbox, here = at.get(`${a.id}\ninbox`) || NONE, key = `${a.id}\n${state.settings.inboxStyle}\n${tab}`;
+    if (!known?.parts || known.total <= here.loaded) return sum;
+    if (!tabs.has(key)) tabs.set(key, state.messages.filter((m) => m.unread && m.folder === 'inbox' && m.account === a.id && inTab(m, state, tab)).length);
+    return sum + Math.max(0, (known.parts[tab] || 0) - tabs.get(key));
+  }, 0);
 }
 
 let met = null;

@@ -7,10 +7,10 @@ function androidLink(link) { // the object Android gives to this page: see docs/
 export const shell = globalThis.aerogram?.post ? globalThis.aerogram : globalThis.AerogramLink?.postMessage ? androidLink(globalThis.AerogramLink) : null;
 export const platform = shell?.platform || 'web';
 
-export class BackendError extends Error { constructor({ code, message, reason, help }) { super(message); Object.assign(this, { code, reason, help }); } }
+export class BackendError extends Error { constructor({ code, message, reason, help, where }) { super(message); Object.assign(this, { code, reason, help, where }); } }
 
 /** What can be asked twice without doing anything twice. */
-const TWICE = new Set(['init', 'commit', 'body', 'messages', 'older', 'search', 'people', 'fileData', 'remotePicture', 'providers', 'sync', 'update']);
+const TWICE = new Set(['init', 'commit', 'body', 'messages', 'older', 'search', 'people', 'fileData', 'remotePicture', 'providers', 'sync', 'update', 'calendarTrouble', 'contactPhoto']);
 /**
  * call(method, params), on(event, fn). Besides the engine's own events there is `engine`: 'gone' when its process ended,
  * 'back' when it runs again. What was asked and not answered is then asked again, or ends with a sentence when that could do it twice.

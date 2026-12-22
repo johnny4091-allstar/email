@@ -273,6 +273,17 @@ test('body: the whole message when the parts are not known, and files that open 
   await assert.rejects(e.content.methods.fileData({ message: 'm1', attachment: '../../x' }), MailError);
   await assert.rejects(e.content.methods.body({ id: 'nope' }), (x) => x.code === 'notfound');
 });
+test('an invitation is handed to the calendar once its message has been read', async (t) => {
+  const e = await setup(), told = [];
+  t.after(() => e.stop());
+  e.ctx.parts.planner = { incoming: async (id) => { told.push(id); } };
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'METHOD:REQUEST', 'BEGIN:VEVENT', 'UID:e9@x', 'DTSTART:20260701T103000Z', 'DTEND:20260701T113000Z', 'SUMMARY:Lunch', 'ORGANIZER:mailto:bob@aurora.test', 'ATTENDEE:mailto:alice@aurora.test', 'END:VEVENT', 'END:VCALENDAR'].join('\n');
+  await inbox(e, 'i1', {}, mail('Content-Type: text/calendar; method=REQUEST; charset=utf-8', ics));
+  await inbox(e, 'i2', {}, mail('Content-Type: text/plain', 'Just a letter'));
+  assert.equal((await e.content.methods.body({ id: 'i1' })).invite.title, 'Lunch');
+  await e.content.methods.body({ id: 'i2' });
+  assert.deepEqual(told, ['i1']);
+});
 const withFiles = (...list) => mail('Content-Type: multipart/mixed; boundary=m', `--m\nContent-Type: text/plain\n\nFiles\n${list.map(([name, words, more = '']) => `--m\nContent-Type: application/octet-stream\nContent-Disposition: attachment${name ? `; filename="${name}"` : ''}\n${more}Content-Transfer-Encoding: base64\n\n${toBase64(utf8(words))}\n`).join('')}--m--\n`);
 const words = async (e, id) => atob((await e.content.methods.fileData({ message: 'm1', attachment: id })).data);
 test('files that are known keep their ids, also when the server writes their names in another way', async (t) => {

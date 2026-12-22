@@ -15,7 +15,7 @@ const SERVICES = {
     },
     // Mail alone: with a single scope Google shows no boxes that a person could leave unticked by accident.
     // Calendar and contacts are asked for later and kept apart, so refusing them never touches the mail.
-    ask: { mail: ['https://mail.google.com/'], calendar: ['https://www.googleapis.com/auth/calendar'], contacts: ['https://www.googleapis.com/auth/carddav'] },
+    ask: { mail: ['https://mail.google.com/'], calendar: ['https://www.googleapis.com/auth/calendar'], contacts: ['https://www.googleapis.com/auth/contacts'] },
     who: ['openid', 'email'], separate: true,
   },
   microsoft: {

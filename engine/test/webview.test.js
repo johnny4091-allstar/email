@@ -244,14 +244,15 @@ const answers = (half) => half.calls.filter((c) => c[0] === 'ui').map((c) => [JS
 test('interface: answers reach only the page that asked, events wait for the interface', async () => {
   const log = [], { half, link } = pair();
   let slow, engine;
-  runEngine({ link, createEngine: pretend(log, { slow: () => new Promise((r) => { slow = r; }), made: (e) => { engine = e; } }) });
+  const files = { chosen: async (f) => ({ id: `known-${f.file}`, name: f.name, type: f.type, size: f.size }) }; // a file another app shares gets a number the engine knows
+  runEngine({ link, createEngine: pretend(log, { parts: { content: { files } }, slow: () => new Promise((r) => { slow = r; }), made: (e) => { engine = e; } }) });
   half.tell('open', { message: 'm-1' });
   half.tell('compose', { to: ['a@b.test'], files: [{ id: 'f', name: 'x.txt', type: 'text/plain', size: 3 }] });
   half.tell('ui-open', { page: 1 });
   page(half, 'init', 1); page(half, 'slow', 2);
   await until(() => answers(half).length === 3 && slow);
-  assert.deepEqual(answers(half).map(([m]) => m.event || m.result), ['open', 'compose', 'init']);
-  assert.deepEqual(answers(half)[1][0].data, { to: ['a@b.test'], attachments: [{ id: 'f', name: 'x.txt', type: 'text/plain', size: 3 }] });
+  assert.deepEqual(answers(half).map(([m]) => m.event || m.result).sort(), ['compose', 'init', 'open']);
+  assert.deepEqual(answers(half).find(([m]) => m.event === 'compose')[0].data, { to: ['a@b.test'], attachments: [{ id: 'known-f', name: 'x.txt', type: 'text/plain', size: 3 }] });
   half.tell('ui-open', { page: 2 }); // loaded again while an answer is on its way
   page(half, 'init', 1);
   await until(() => answers(half).length === 4);

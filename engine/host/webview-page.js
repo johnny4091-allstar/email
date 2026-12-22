@@ -52,7 +52,15 @@ export async function runEngine({ link, services = {}, createEngine, patience = 
     if (from === page && page !== null) tell('ui', JSON.stringify({ id, ...answer }), page);
   });
   bridge.on('open', (d) => toPage('open', d));
-  bridge.on('compose', ({ files, ...d } = {}) => toPage('compose', files?.length ? { ...d, attachments: files } : d));
+  // Files another app shares arrive as the host's own files: the engine has to know them before they can be sent.
+  bridge.on('compose', async ({ files, ...d } = {}) => {
+    if (!files?.length) { toPage('compose', d); return; }
+    try {
+      const { chosen } = (await ready).ctx.parts.content.files;
+      const attachments = await Promise.all(files.map((f) => chosen({ file: f.id, name: f.name, type: f.type, size: f.size })));
+      toPage('compose', { ...d, attachments });
+    } catch (e) { fail('share', e); toPage('compose', d); }
+  });
   bridge.on('run', run);
   // A button on a notification; Kotlin sends `run` after it when the app is closed. After a crash it comes again with the
   // same key: what was done is not done twice. The part gets the key too, as the crash can come between its work and our note.

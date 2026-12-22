@@ -392,6 +392,14 @@ export function createLedger(ctx, hooks = {}) {
           await hooks.told?.(row.doc, { row, at, removed: true, was: row.raw, told: !!adapter.tells && !!wish });
           return;
         }
+        // Every day of a repeat this app only shows day by day is deleted: the event itself goes, or later days would come back.
+        if (c === 'events' && !top && rows.length > 1 && rows.every((d) => d.deleted) && !(await docsOf(c, row.doc)).some((d) => !d.deleted)) {
+          const all = fitting(await wishOf(row.doc), true);
+          await adapter.remove(book.account, home, row, { wish: all });
+          await absorb(at, { gone: [key] }, { removed: true });
+          await hooks.told?.(row.doc, { row, at, removed: true, was: row.raw, told: !!adapter.tells && !!all });
+          return;
+        }
         if (top && c === 'events' && top.json.calendar !== homeId) { const t = await move(at, top, row, rows); if (t) return t === true ? undefined : t; continue; }
         const env = await groupsOf(at), base = read(at, row.raw, env).entries, edits = [], idle = [], sent = new Map();
         for (const d of rows) {

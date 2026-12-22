@@ -141,7 +141,7 @@ export function createContent(ctx) {
   /** Store a text. The same lock as for changes by the person: a draft somebody types in must not be written over. */
   async function save(id, r) {
     await knowing();
-    return lock('commit', async () => {
+    const shown = await lock('commit', async () => {
       const now = await store.row(id), old = await store.body(id);
       if (!now || now.deleted) throw gone();
       if (hasBody(old)) return view(now.json, old); // written meanwhile, and newer than what the server has
@@ -156,6 +156,8 @@ export function createContent(ctx) {
       await db.run(['UPDATE bodies SET extra = ? WHERE message = ?', [extra, id]]);
       return view({ ...m, ...changed }, { html: r.html, text: r.text, designed: r.designed, extra });
     });
+    if (r.invite) ctx.parts.planner?.incoming?.(id); // the calendar takes in the invitation, change or answer; nobody waits for that
+    return shown;
   }
   /** Headers for "Message details" when only the text was fetched. */
   const pickHeaders = (m) => ({ ...(m.msgid && !m.msgid.startsWith('none-') && { 'message-id': `<${m.msgid}>` }), ...(m.inReplyTo && { 'in-reply-to': `<${m.inReplyTo}>` }), ...(m.references && { references: m.references.map((r) => `<${r}>`).join(' ') }) });
@@ -224,7 +226,7 @@ export function createContent(ctx) {
     if (/^image\/|pdf$/.test(type) && !/^image\/(heic|heif|tiff)$/.test(type)) return 'application/octet-stream';
     return /html|javascript|ecmascript|xml|svg|xsl/i.test(type) && !/openxmlformats/.test(type) ? 'text/plain' : type;
   }
-  async function hand({ message, attachment }, to) { const f = await getFile(message, attachment); await to(f.file, f.meta.name, f.meta.type, f); return { ok: true }; }
+  async function hand({ message, attachment }, to) { const f = await getFile(message, attachment), r = await to(f.file, f.meta.name, f.meta.type, f); return { ok: true, ...(r && typeof r === 'object' && r) }; }
 
   const pictureName = async (url) => `r-${await digest(url, 40)}`;
   const turns = { now: 0, queue: [] };

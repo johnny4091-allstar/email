@@ -432,7 +432,7 @@ test('Google calendar and contacts are asked for separately and kept apart from 
   assert.deepEqual((await x.m.updateAccount({ id, sync: { calendar: true } })).needs, ['calendar']);
   const got = await x.m.allow({ id, calendar: true, contacts: true });
   assert.deepEqual([got.calendar, got.contacts], [true, true]);
-  assert.match(allow.last.searchParams.get('scope'), /^openid email .*auth\/calendar .*auth\/carddav$/);
+  assert.match(allow.last.searchParams.get('scope'), /^openid email .*auth\/calendar .*auth\/contacts$/);
   assert.equal(await x.accounts.token(id, 'calendar'), 'at-1');
   assert.equal(await x.accounts.token(id, 'mail'), 'at-old');
   const a = await x.store.account(id);

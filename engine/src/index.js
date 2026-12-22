@@ -51,8 +51,9 @@ export async function createEngine(host) {
     status(account, state, text = '', progress = null) {
       const now = JSON.stringify([state, text, progress]);
       if (states.get(account)?.key === now || gone.has(account)) return;
-      states.set(account, { key: now, account, state, text, progress });
-      emit('status', { account, state, text, progress });
+      const at = state === 'idle' ? Date.now() : states.get(account)?.at; // when the mailbox was last checked without trouble
+      states.set(account, { key: now, account, state, text, progress, at });
+      emit('status', { account, state, text, progress, at });
     },
   };
   const tell = async (changes) => { for (const p of Object.values(parts)) await p.onCommit?.(changes); };
@@ -137,7 +138,7 @@ export async function createEngine(host) {
         return { result: (await methods[method](params ?? {})) ?? null };
       } catch (e) {
         if (!(e instanceof MailError)) host.log('error', `${method}: ${e?.stack || e}`);
-        return { error: e instanceof MailError ? { code: e.code, message: e.message, ...(e.reason && { reason: e.reason }), ...(e.help && { help: e.help }) } : { code: 'server', message: 'Something went wrong. Please try again.' } };
+        return { error: e instanceof MailError ? { code: e.code, message: e.message, ...(e.reason && { reason: e.reason }), ...(e.help && { help: e.help }), ...(e.where && { where: e.where }) } : { code: 'server', message: 'Something went wrong. Please try again.' } };
       }
     },
     /** background: a short run without the interface (Android): one pass over every account, no lasting connections. */

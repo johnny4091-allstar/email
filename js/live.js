@@ -232,7 +232,9 @@ async function page(mine, after) {
   try {
     const r = await backend.call('search', { query, account, ...(after && { after }) });
     if (key === mine) add(r, r.searching);
-  } catch (e) { if (key === mine && e.code !== 'cancelled') setUI({ found: { ...ui.found, busy: false, failed: [{ message: reasonOf(e) }] } }); }
+  } catch (e) { // cancelled by another search: this one can be taken up again with "more"
+    if (key === mine && ui.found) setUI({ found: { ...ui.found, busy: false, ...(e.code === 'cancelled' ? { more: true } : { failed: [{ message: reasonOf(e) }] }) } });
+  }
 }
 function add({ ids, messages, more, failed }, busy) {
   keep(messages);

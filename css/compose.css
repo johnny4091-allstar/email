@@ -1,0 +1,165 @@
+/* Writing mail. .cdock holds the floating windows, .compose is the editor in all its places. */
+.cdock { position: fixed; z-index: 60; inset: auto 16px 0 72px; display: flex; justify-content: flex-end; align-items: flex-end; gap: 12px; pointer-events: none; }
+.cdock > * { pointer-events: auto; }
+.cdock .cwin { position: relative; flex: none; display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--line-2); border-width: 0 1px; border-radius: 10px 10px 0 0; box-shadow: var(--shadow); overflow: hidden; }
+.cdock .cwin::before { content: ""; flex: none; height: 4px; margin: 0 -1px; background: var(--stripe); }
+.cdock .cwin.is-open { width: var(--w); height: min(560px, calc(100vh - 73px)); height: min(560px, calc(100dvh - 73px)); }
+.cdock .cwin.is-bar { width: 220px; }
+.cdock .cwin.is-max { position: fixed; z-index: 2; inset: 0; margin: auto; width: min(960px, calc(100vw - 48px)); height: min(860px, calc(100vh - 48px)); height: min(860px, calc(100dvh - 48px)); border-width: 0; border-radius: 10px; }
+.cdock .cz-scrim { position: fixed; z-index: 1; inset: 0; background: rgb(8 10 20 / .5); }
+.cdock .cz-bar { flex: none; display: flex; align-items: center; padding-right: 5px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.cdock .cz-title { flex: 1; display: flex; align-items: center; min-height: calc(var(--row) + 6px); padding: 0 8px 0 16px; font-weight: 600; }
+.cdock .cz-title:focus-visible { outline-offset: -4px; border-radius: 9px; }
+.cdock .cwin.is-bar .cz-bar { border-bottom: 0; }
+.cdock .cwin.is-bar .cz-bar:hover { background: var(--tint); }
+.cdock .cz-more { display: flex; align-items: center; justify-content: center; gap: 6px; width: 64px; min-height: calc(var(--row) + 10px); border: 1px solid var(--line-2); border-bottom: 0; border-radius: 10px 10px 0 0; background: var(--bg); box-shadow: var(--shadow); font-weight: 600; }
+.cdock .cz-more:hover { background: var(--tint); }
+.cdock .cz-more:focus-visible { outline-offset: -3px; }
+.cdock.phone { inset: auto 8px calc(57px + env(safe-area-inset-bottom, 0px)); justify-content: flex-start; }
+.cdock.phone .cwin.is-bar { width: min(220px, calc(100vw - 192px)); } /* beside the New message button */
+.cdock.phone .cwin.is-open { position: fixed; z-index: 2; inset: var(--vt, 0px) 0 auto; width: auto; height: var(--vh, 100dvh); border: 0; border-radius: 0; box-shadow: none; }
+
+/* --- the editor --- */
+.compose { position: relative; display: flex; flex-direction: column; container-type: inline-size; background: var(--paper); }
+.compose.docked { flex: 1; min-height: 0; }
+.compose.inline { width: 100%; } /* the mail view draws the frame */
+/* fields, text and files; short screens scroll them as one so the send row always fits */
+.compose .cz-main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.cdock .cwin.phone .cz-main { overflow-y: auto; overscroll-behavior: contain; }
+.cdock .cwin.phone .cz-body { flex: 1 0 auto; overflow: visible; }
+.cdock .cwin.phone .cz-files { max-height: none; }
+@media (max-height: 620px) {
+  .compose.docked .cz-main { overflow-y: auto; }
+  .compose.docked .cz-body { flex: 1 0 auto; overflow: visible; }
+}
+.compose .cz-top { position: relative; z-index: 2; flex: none; }
+.compose .cz-row { position: relative; display: flex; align-items: flex-start; gap: 4px; min-height: calc(var(--row) + 5px); padding: 2px 10px 2px 16px; border-bottom: 1px solid var(--line); }
+.compose .cz-row:focus-within { border-bottom-color: var(--blue); }
+.compose .cz-label { flex: 0 0 52px; line-height: var(--row); color: var(--mute); }
+.compose .cz-row input[type="text"] { flex: 1; width: auto; min-height: var(--row); padding: 0 4px; border: 0; background: none; outline: none; }
+.compose .cz-row input.cz-subject { font-weight: 600; }
+.compose .cz-from { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: var(--row); padding: 0 8px 0 4px; border-radius: var(--r); }
+.compose .cz-from:hover, .compose .cz-kind:hover { background: var(--tint); }
+.compose .cz-from > .ico, .compose .cz-kind > .ico { color: var(--mute); }
+.compose .cz-chips { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; max-height: calc(var(--row) * 3); min-height: var(--row); padding-left: 4px; overflow-y: auto; scrollbar-width: thin; }
+.compose .cz-row .cz-chips input[type="text"] { flex: 1 1 110px; padding-left: 0; }
+.compose .cz-people:not(:focus-within) .cz-chip ~ input[type="text"] { flex-basis: 4px; } /* no empty last line */
+.compose .cz-chip { display: inline-flex; align-items: stretch; max-width: 100%; height: calc(var(--row) - 8px); margin: 4px 0; border: 1px solid var(--line-2); border-radius: 13px; background: var(--paper); }
+@media (pointer: coarse) { .compose .cz-chip { border-radius: 18px; } }
+.compose .cz-chip:hover { background: var(--tint); }
+.compose .cz-chip:focus-within { border-color: var(--blue); background: var(--pick); }
+.compose .cz-chip.bad { border-color: var(--red); color: var(--red); }
+.compose .cz-who { display: flex; align-items: center; gap: 6px; padding-left: 3px; }
+.compose .cz-chip.bad .cz-who { padding-left: 8px; }
+.compose .cz-x { flex: none; display: grid; place-items: center; width: 26px; border-radius: 13px; color: var(--mute); }
+.compose .cz-chip.bad .cz-x { color: inherit; }
+.compose .cz-x:hover { color: var(--ink); }
+.compose .cz-add { flex: none; display: flex; }
+.compose .cz-add button { min-height: var(--row); padding: 0 8px; border-radius: var(--r); color: var(--mute); }
+.compose .cz-add button:hover { background: var(--tint); color: var(--ink); }
+.compose .cz-list { position: absolute; z-index: 3; top: calc(100% - 1px); left: 60px; right: 12px; max-width: 380px; max-height: 300px; overflow-y: auto; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--raise); box-shadow: var(--shadow); }
+.compose .cz-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 4px 8px; border-radius: 6px; }
+.compose .cz-list button.on { background: var(--pick); }
+.compose .cz-list button > span:last-child { flex: 1; }
+.compose .cz-list b, .compose .cz-list small { display: block; line-height: 1.35; }
+.compose .cz-list b { font-weight: 550; }
+.compose .cz-group { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--tint); color: var(--mute); }
+.compose .cz-error { display: flex; align-items: center; gap: 7px; padding: 7px 16px; border-bottom: 1px solid var(--line); color: var(--red); overflow-wrap: anywhere; }
+.compose .cz-flags { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 5px 10px 5px 16px; border-bottom: 1px solid var(--line); }
+.compose .cz-flag { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--mute); }
+.compose .cz-flag.high { color: var(--red); }
+.compose .cz-flag button { display: grid; place-items: center; width: 26px; height: 26px; margin-left: -4px; border-radius: 6px; color: var(--mute); }
+.compose .cz-flag button:hover { background: var(--tint); color: var(--ink); }
+
+/* the text */
+.compose .cz-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; padding: 0 0 14px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; cursor: text; }
+.compose.inline .cz-body { overflow: visible; min-height: 170px; }
+.compose .cz-text { flex: 1 0 auto; padding: 14px 16px 6px; outline: none; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+/* with earlier text below, the button follows the last line; clicks underneath still reach the text */
+.compose .cz-body:has(> .cz-earlier) > .cz-text { flex: none; }
+.compose .cz-text > :last-child { margin-bottom: 0; }
+.compose .cz-text p, .compose .cz-text ul, .compose .cz-text ol, .compose .cz-text blockquote { margin: 0 0 .85em; }
+.compose .cz-text p:has(> ul, > ol, > blockquote) { margin: 0; }
+.compose .cz-text ul, .compose .cz-text ol { padding-left: 1.6em; }
+.compose .cz-text li { margin: .2em 0; }
+.compose .cz-text h1, .compose .cz-text h2, .compose .cz-text h3 { margin: 1em 0 .5em; }
+.compose .cz-text blockquote { padding-left: 12px; border-left: 2px solid var(--line-2); color: var(--mute); }
+.compose .cz-text blockquote > :last-child { margin-bottom: 0; }
+.compose .cz-text a { text-decoration: underline; cursor: text; }
+.compose .cz-text img { max-width: 100%; height: auto; border-radius: 4px; vertical-align: bottom; }
+.compose .cz-text img:not([src]) { display: none; }
+.compose .cz-text table { max-width: 100%; border-collapse: collapse; }
+.compose .cz-text pre { white-space: pre-wrap; }
+.compose .cz-text [data-signature] { color: var(--mute); font-size: 14px; }
+.compose .cz-text [data-quote] { margin-top: 14px; color: var(--mute); }
+.compose .cz-text [style*="rgb(255, 229, 138)"] { background: var(--mark) !important; border-radius: 2px; } /* over the inline colour the browser writes, so it follows the theme */
+.compose .cz-text font[size="2"] { font-size: 13px; }
+.compose .cz-text font[size="3"] { font-size: 15px; }
+.compose .cz-text font[size="4"] { font-size: 18px; }
+.compose .cz-text font[size="5"] { font-size: 24px; line-height: 1.35; }
+.compose [data-ink="none"] { color: var(--ink); }
+.compose [data-ink="red"], .compose .cz-tools .ink-red { color: var(--red); }
+.compose [data-ink="orange"], .compose .cz-tools .ink-orange { color: light-dark(#b45309, #f5a65b); }
+.compose [data-ink="green"], .compose .cz-tools .ink-green { color: var(--ok); }
+.compose [data-ink="blue"], .compose .cz-tools .ink-blue { color: var(--link); }
+.compose [data-ink="purple"], .compose .cz-tools .ink-purple { color: light-dark(#7c3aad, #c79bf2); }
+.compose [data-ink="grey"], .compose .cz-tools .ink-grey { color: var(--mute); }
+.compose .cz-earlier { align-self: flex-start; flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 26px; margin: 8px 16px 0; padding: 0 10px 0 8px; border-radius: 13px; background: var(--tint); color: var(--mute); font-size: 13px; }
+.compose .cz-earlier:hover { color: var(--ink); }
+
+/* attachments */
+.compose .cz-files { flex: none; display: flex; flex-wrap: wrap; gap: 8px; max-height: 118px; margin: 0; padding: 10px 16px; list-style: none; border-top: 1px solid var(--line); }
+.compose .cz-files li { display: flex; align-items: center; gap: 9px; flex: 1 1 210px; max-width: 249px; height: 44px; padding-left: 7px; border: 1px solid var(--line-2); border-radius: var(--r); }
+.compose .cz-files li > span:not(.cz-fi) { flex: 1; display: grid; }
+.compose .cz-files b { font-weight: 550; font-size: 13px; line-height: 1.3; }
+.compose .cz-files small { line-height: 1.3; }
+.compose .cz-files img { flex: none; width: 30px; height: 30px; object-fit: cover; border-radius: 4px; }
+.compose .cz-fi { flex: none; display: grid; place-items: center; width: 30px; height: 30px; color: var(--mute); }
+.compose .cz-files .cz-x { align-self: stretch; width: 32px; border-radius: var(--r); }
+
+/* toolbar and send row */
+.compose .cz-foot { flex: none; background: var(--paper); border-top: 1px solid var(--line); }
+.compose .cz-tools { display: flex; align-items: center; gap: 1px; padding: 4px 10px 0; overflow-x: auto; scrollbar-width: none; }
+.compose .cz-tools::-webkit-scrollbar { display: none; }
+.compose .cz-tools > i { flex: none; width: 1px; height: 20px; margin: 0 5px; background: var(--line); }
+.compose .cz-tools .ib:focus-visible { outline-offset: -2px; }
+.compose .cz-send { display: flex; align-items: center; gap: 2px; padding: 6px 10px 10px 16px; }
+.compose .cz-split { display: flex; margin-right: 8px; }
+.compose .cz-split .btn:first-child { border-radius: var(--r) 0 0 var(--r); padding: 0 12px; }
+.compose .cz-split .btn:last-child { width: 32px; padding: 0; border-left: 1px solid rgb(255 255 255 / .35); border-radius: 0 var(--r) var(--r) 0; }
+.compose .cz-saved { flex: 1; padding: 0 6px; text-align: right; font-size: 13px; color: var(--mute); overflow: hidden; white-space: nowrap; }
+.compose .cz-drop { position: absolute; z-index: 4; inset: 8px; display: flex; align-items: center; justify-content: center; gap: 10px; border: 2px dashed var(--blue); border-radius: 8px; background: color-mix(in srgb, var(--paper) 92%, transparent); color: var(--link); font-size: 16px; font-weight: 600; pointer-events: none; }
+
+/* inline replies */
+.compose .cz-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 8px; border-bottom: 1px solid var(--line); }
+.compose .cz-kind { flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: var(--row); padding: 0 8px; border-radius: var(--r); font-weight: 600; }
+.compose .cz-head .cz-from { color: var(--mute); }
+.compose .cz-head > .ib { margin-left: auto; }
+.compose.inline .cz-label { flex-basis: 30px; }
+.compose.inline .cz-row:has(.cz-subject) .cz-label { flex-basis: 56px; }
+.compose.inline .cz-foot { position: sticky; bottom: 0; z-index: 1; }
+
+@container (max-width: 439px) {
+  .compose .cz-wide { display: none; }
+  .compose .cz-row, .compose .cz-error, .compose .cz-flags { padding-left: 12px; }
+  .compose .cz-text { padding-inline: 12px; }
+  .compose .cz-earlier { margin-inline: 12px; }
+  .compose .cz-files { padding-inline: 12px; }
+  .compose .cz-files li { flex-basis: 100%; max-width: none; }
+  .compose .cz-tools { padding-left: 6px; }
+  .compose .cz-send { padding-left: 12px; }
+  .compose .cz-list { left: 12px; }
+}
+
+/* when the buttons do not all fit, the row scrolls and its end fades out to show it */
+@container (max-width: 459px) { .compose .cz-tools { padding-right: 30px; mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); } }
+@media (pointer: coarse) { @container (max-width: 599px) { .compose .cz-tools { padding-right: 30px; mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); } } }
+
+/* layers opened from the editor */
+.cz-menu .cz-acc { display: flex; align-items: center; gap: 10px; }
+.cz-menu .cz-acc > span:last-child { flex: 1; }
+.cz-menu .cz-acc b { display: block; font-weight: 550; line-height: 1.35; }
+.cz-pop .cz-link { display: grid; gap: 12px; padding: 14px; }
+.cz-pop .cz-link-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.cz-pop .cz-error, .cz-dialog .cz-error { display: flex; align-items: center; gap: 7px; color: var(--red); }
+.cz-dialog .cz-when { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

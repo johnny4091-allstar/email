@@ -1,0 +1,11 @@
+{
+  "name": "aerogram-mail",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Preview of an email client with one inbox for Outlook, Gmail, iCloud, Yahoo and IMAP accounts",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test \"test/*.test.js\""
+  }
+}

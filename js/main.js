@@ -53,8 +53,8 @@ let engine = true; // false while the mail engine is being started again
 function Line() {
   const t = frame.lineNow({ engine });
   if (!t) return null;
-  const does = { signin: () => (accounts.openSignInAgain ? accounts.openSignInAgain(t.account) : openSettings('accounts')), accounts: () => openSettings('accounts'), check: () => act.sync() };
-  return html`<div class="statusline" role="status"><${Icon} n=${t.icon} /><button type="button" class="clip" title=${t.text} onClick=${(e) => { if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth) toast(t.text, { icon: t.icon, ms: 9000 }); }}>${t.text}</button>${t.button && html`<button type="button" class="do" onClick=${does[t.does]}>${t.button}</button>`}<${IconBtn} n="x" size=${16} label="Hide this line" onClick=${() => frame.closeLine(t.key)} /></div>`;
+  const does = { signin: () => (accounts.openSignInAgain ? accounts.openSignInAgain(t.account) : openSettings('accounts')), accounts: () => openSettings('accounts'), check: () => act.sync(), about: () => openSettings('about'), install: () => live.ask('installUpdate') };
+  return html`<div class="statusline" role="status"><${Icon} n=${t.icon} /><button type="button" class="clip" title=${t.text} onClick=${(e) => { if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth) toast(t.text, { icon: t.icon, ms: 9000 }); }}>${t.text}</button>${t.button && html`<button type="button" class="do" onClick=${does[t.does]}>${t.button}</button>`}${!t.stay && html`<${IconBtn} n="x" size=${16} label="Hide this line" onClick=${() => frame.closeLine(t.key)} />`}</div>`;
 }
 
 function App() {

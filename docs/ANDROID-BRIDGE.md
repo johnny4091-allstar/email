@@ -19,7 +19,7 @@ Kotlin answers in any order, but what it posts about one socket or transfer keep
 
 | name | args | result |
 | --- | --- | --- |
-| `hello` | | `{ version, services, online, background, today }`; the engine asks this first. With `background: true` it makes no lasting connections and waits for `run`; with `false` it starts as if the interface were there |
+| `hello` | | `{ version, services, online, background, today, update }`; `update` is `{ how, system, arch }`: `store` when Google Play installed the app, else `self`; the API level as text; the first of `Build.SUPPORTED_ABIS`; the engine asks this first. With `background: true` it makes no lasting connections and waits for `run`; with `false` it starts as if the interface were there |
 | `db` | `statements` `[{ sql, params }]` | `[{ rows, changes, lastId }]`, one transaction. Bytes are `{ "$b": "base64" }` both ways. Codes a person can act on: `quota` (no space left), `broken` (damaged file) |
 | `connect` | `{ host, port, tls, servername }` | `{ socket: n }` once connected (and the TLS handshake is done when `tls`) |
 | `start-tls` | `n, servername` | after the handshake |
@@ -35,6 +35,10 @@ Kotlin answers in any order, but what it posts about one socket or transfer keep
 | `google-token` | `{ email, scopes, ask, refused }` | `{ accessToken, email, expires }`; `refused` is a token Google did not accept, it is forgotten first. Without `email` and with `ask` the phone shows its account chooser |
 | `resolve` | `name, type` | records in the form of Node's `dns.resolve` |
 | `notify`, `dismiss`, `badge`, `browse`, `log` | as in the host interface; a `notify` with `account` and `message` is new mail of this account, unless its id begins with `send-` (a problem with sending); with `event` it is a reminder | no answer |
+| `metered` | | `true` when Android calls the active network metered (`ConnectivityManager.isActiveNetworkMetered`) |
+| `update-download` | `{ url, name, size, sha512 }` | `{ file }`, once size and SHA-512 fit: https only, into a private folder, never more than `size` bytes, going on where an earlier try stopped. `refused` and the file deleted when it is another one; `offline` when the connection broke. `update-progress` tells how far it is. `update-stop` (no answer) ends it |
+| `update-install` | `{ file, version, code, size, sha512 }` | compares size and hash once more, hands the package to Android's `PackageInstaller` and answers `null` as soon as the session is committed, **not** when the person has decided: the engine saves nothing meanwhile. Only while the app is visible, else `unsupported`. What came of it, if not the new version: `update-ended` |
+| `update-hold` | `file` or `null` | the package to keep; all other packages go. No answer |
 | `alarm` | `at` (ms) or `null` | wake the engine at this time, for scheduled mail, snoozes and reminders |
 | `ui` | `text, page` | hand this message to the interface; `page` is the number from `ui-open`, Kotlin drops a message for an earlier page (its request numbers start again from 1) |
 | `done` | | nothing is left to do: once after `run` (also when two came close together, and when something failed) and once after `stop` |
@@ -44,7 +48,7 @@ Kotlin answers in any order, but what it posts about one socket or transfer keep
 `{ "event": name, "data": … }`:
 `ui` (text from the interface), `ui-open` (`{ page: n }`, n grows with each page load, sent before the first `ui` of that page), `ui-closed` (the page is gone, not only out of sight; also when Android stopped the process that drew it), `online`, `offline`, `resume`, `run` (`{ background: true, reason: 'mail' | 'alarm' | 'notification' }`), `stop` (the run must end now: the engine closes its connections and sends `done`; Kotlin waits at most 5 seconds), `notification` (`{ message, account, action, text, key }`; `text` is what was typed for `reply`; it can come twice after a crash with the same `key`, so the engine remembers the keys it has done and never sends a reply twice; with the app closed Kotlin sends `run` after it),
 `signed-in` (`{ url }`: the browser came back and nobody is waiting for the answer to `sign-in` any more, see "Signing in"),
-`open` (`{ message }`), `compose` (`{ to, cc, bcc, subject, body, files: [{ id, name, type, size }] }`), `socket-end` (`{ socket }`), `socket-error` (`{ socket, code, message }`), `sent` (`{ socket, bytes }`, see binary frames), `file-done` (`{ transfer, error? }`).
+`open` (`{ message }`), `compose` (`{ to, cc, bcc, subject, body, files: [{ id, name, type, size }] }`), `update-progress` (`{ bytes }`), `update-ended` (`{ code, message }`, `cancelled` when the person said no), `socket-end` (`{ socket }`), `socket-error` (`{ socket, code, message }`), `sent` (`{ socket, bytes }`, see binary frames), `file-done` (`{ transfer, error? }`).
 
 Codes for sockets: `ENOTFOUND` (no such host), `ECONNREFUSED`, `ETIMEDOUT`, `ENETUNREACH` (no network), `ECONNRESET` (also when the server closes during the handshake), `EPIPE`,
 `ERR_TLS_CERT_ALTNAME_INVALID` (certificate of another host), `CERT_HAS_EXPIRED`, `UNABLE_TO_VERIFY_LEAF_SIGNATURE` (issuer not trusted, also self-signed), `ERR_SSL_PROTOCOL_ERROR` (any other handshake failure).

@@ -88,8 +88,10 @@ export async function start(on = {}) {
   });
   backend.on('toast', ({ text, message }) => toast(text, { ms: 9000, ...(message && on.open && { action: 'Show', onAction: () => on.open({ message }) }) }));
   backend.on('search', heard);
+  backend.on('update', (update) => setUI({ update }));
   for (const [event, fn] of Object.entries(on)) backend.on(event, fn);
   await open();
+  backend.call('update').then((update) => setUI({ update }), quietly);
   early.forEach(take); early = null;
   subscribe(look);
   globalThis.addEventListener?.('online', again);

@@ -268,3 +268,5 @@
   .set .btn.small { min-height: 44px; }
   .set summary, .set .link { padding-block: 10px; }
 }
+.set .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.set .pre { margin: 8px 0 0; white-space: pre-line; }

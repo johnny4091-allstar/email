@@ -172,8 +172,8 @@ const value = (v) => {
   throw new TypeError(`A value of type ${typeof v} cannot be saved`); // as node:sqlite does, so that mistakes show up on both
 };
 
-/** `hello` is Kotlin's first answer, `services` the client ids that were built in. */
-export function webviewHost(bridge, hello = {}, services = {}) {
+/** `hello` is Kotlin's first answer, `services` the client ids that were built in, `updates` config/updates.json. */
+export function webviewHost(bridge, hello = {}, services = {}, updates = null) {
   const { ask, tell } = bridge, listeners = {};
   let online = hello.online !== false, signingIn = null;
   const fire = (event, data) => Promise.all([...(listeners[event] || [])].map(async (fn) => fn(data)));
@@ -215,7 +215,23 @@ export function webviewHost(bridge, hello = {}, services = {}) {
     } finally { clearTimeout(timer); late.catch(() => {}); }
   }
 
+  // New versions: engine/src/updates.js decides, Kotlin loads the package and hands it to Android.
+  let heard = null;
+  bridge.on('update-progress', (d) => heard?.(d.bytes));
+  bridge.on('update-ended', (d) => { fire('update-ended', d); });
+  const update = hello.update && {
+    ...hello.update, config: updates, busy: () => !!signingIn, metered: () => ask('metered').catch(() => false),
+    async download(url, { name, size, sha512, progress, signal }) {
+      const stop = () => tell('update-stop');
+      heard = progress; signal.addEventListener('abort', stop, { once: true });
+      try { return (await please('update-download', { url, name, size, sha512 })).file; } finally { heard = null; signal.removeEventListener('abort', stop); }
+    },
+    install: (file, { version, code, file: { size, sha512 } }) => please('update-install', { file, version, code, size, sha512 }),
+    async hold(job) { tell('update-hold', job?.file ?? null); },
+  };
+
   const host = {
+    ...(update && { update }),
     platform: 'android', version: hello.version || '0', services: { ...services, ...hello.services }, db,
     net: { connect: bridge.connect },
     /** Redirects are followed here, with the rules a browser has, so that Kotlin's web library makes no difference. */

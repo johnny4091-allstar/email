@@ -4,8 +4,10 @@ import { appendFile, copyFile, mkdir, readFile, rename, rm, stat, writeFile } fr
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { release } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canRun, isWeb, readMailto, safeName, zoomKey, zoomStep } from './safe.mjs';
+import { folderFor, installedFor, updater, wayOf } from './updates.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), UI = join(HERE, 'ui'), ORIGIN = 'app://aerogram';
 const WINDOWS = process.platform === 'win32';
@@ -34,6 +36,11 @@ async function log(level, text) {
 }
 process.on('uncaughtException', (e) => log('error', `main: ${e.stack}`));
 process.on('unhandledRejection', (e) => log('error', `main: ${e?.stack || e}`));
+
+// --- new versions: see updates.mjs. The engine loads and checks them, the installer starts from here when the engine has ended ----------------
+const update = { folder: folderFor({ data: DATA }), how: wayOf({ packaged: app.isPackaged }), mode: installedFor(), system: release() };
+const updates = updater({ ...update, version: app.getVersion(), config: UPDATES, get: (url, o) => net.fetch(url, o), log }); // eslint-disable-line no-undef -- filled in by tools/build.mjs
+let leaving = null; // the installer that starts once everything is closed
 
 // --- secrets: encrypted by Windows for this person, one small file -----------------------------------------
 const secretsFile = join(DATA, 'secrets.json');
@@ -80,6 +87,7 @@ const ANSWERS = {
     return problem ? { opened: false, reason: 'No program on this computer opens this kind of file. You can save it instead.' } : { opened: true };
   },
   async focus() { showWindow(); },
+  async 'update-install'(file, version) { leaving = { file, version, hidden: !win?.isVisible() }; setImmediate(() => app.quit()); },
 };
 const ORDERS = {
   browse, log, broken: (message) => { dialog.showErrorBox('Aerogram cannot open your mailbox', `${message}\n\nYour mail on the server is not affected.`); },
@@ -104,7 +112,7 @@ const ORDERS = {
 let engine = null, quitting = false, falls = [];
 const toEngine = (m, ports) => engine?.postMessage(m, ports);
 function startEngine() {
-  const e = utilityProcess.fork(join(HERE, 'engine.mjs'), [JSON.stringify({ dir: MAIL, version: app.getVersion(), extraCa: process.env.AEROGRAM_TEST_CA ? readFileSync(process.env.AEROGRAM_TEST_CA, 'utf8') : undefined })], { serviceName: 'Aerogram mail', stdio: 'pipe' });
+  const e = utilityProcess.fork(join(HERE, 'engine.mjs'), [JSON.stringify({ dir: MAIL, version: app.getVersion(), update, extraCa: process.env.AEROGRAM_TEST_CA ? readFileSync(process.env.AEROGRAM_TEST_CA, 'utf8') : undefined })], { serviceName: 'Aerogram mail', stdio: 'pipe' });
   engine = e;
   e.stderr?.on('data', (d) => log('engine', d)); e.stdout?.on('data', (d) => log('engine', d));
   e.on('message', async ({ id, name, args }) => {
@@ -244,6 +252,12 @@ ipcMain.handle('print', async (e, html, title) => { // a window without scripts 
 // --- start and end ------------------------------------------------------------------------------------------------
 Menu.setApplicationMenu(null); // its keys would reload the page or close it
 app.whenReady().then(async () => {
+  const job = await updates.atStart(process.argv);
+  if (job !== 'no') {
+    if (job !== 'wait') { if (!job.hidden) new Notification({ title: 'Aerogram is being updated', body: 'It opens by itself in a moment.', silent: true, icon: join(HERE, 'icons', 'icon.png') }).show(); updates.begin(job); }
+    setTimeout(() => app.exit(0), 300); // time for the notification to leave
+    return;
+  }
   await rm(opened, { recursive: true, force: true }).catch(() => {}); // copies opened in other programs last time
   nativeTheme.themeSource = settings.look;
   protocol.handle('app', (req) => {
@@ -265,6 +279,7 @@ app.whenReady().then(async () => {
   setInterval(() => toEngine({ kind: 'online', online: net.isOnline() }), 5000);
 });
 app.on('activate', showWindow);
+app.on('will-quit', () => { if (leaving) updates.begin(leaving); }); // the engine has ended by now
 app.on('window-all-closed', () => { if (!settings.tray) app.quit(); });
 app.on('before-quit', (e) => {
   if (!engine) { quitting = true; return; }

@@ -49,13 +49,13 @@ export function forPhone({ google, ...services } = {}) {
 }
 
 /** Writes engine.html, engine.js and licences.txt to `out`. `entry` is for tests that bring their own page code. */
-export async function bundleEngine({ out, services = {}, entry, minify = true }) {
+export async function bundleEngine({ out, services = {}, updates = null, entry, minify = true }) {
   await mkdir(out, { recursive: true });
-  const main = "import { runEngine } from './webview-page.js'; import { createEngine } from '../src/index.js'; runEngine({ link: globalThis.AerogramHost, services: SERVICES, createEngine }).catch(() => {});";
+  const main = "import { runEngine } from './webview-page.js'; import { createEngine } from '../src/index.js'; runEngine({ link: globalThis.AerogramHost, services: SERVICES, updates: UPDATES, createEngine }).catch(() => {});";
   const { metafile } = await build({
     ...(entry ? { entryPoints: [entry] } : { stdin: { contents: main, resolveDir: here, sourcefile: 'engine-page.js' } }),
     bundle: true, platform: 'browser', target: 'chrome120', format: 'iife', charset: 'utf8', minify, legalComments: 'none', logLevel: 'warning', metafile: true, absWorkingDir: root.replace(/\/$/, ''),
-    outfile: `${out}/engine.js`, plugins: [standIns], inject: [shim('globals')], define: { global: 'globalThis', SERVICES: JSON.stringify(forPhone(services)) },
+    outfile: `${out}/engine.js`, plugins: [standIns], inject: [shim('globals')], define: { global: 'globalThis', SERVICES: JSON.stringify(forPhone(services)), UPDATES: JSON.stringify(updates) },
     drop: ['debugger', 'console'], // the phone's system log must not get to see what libraries have to say about mail
   });
   await copyFile(`${here}engine.html`, `${out}/engine.html`);

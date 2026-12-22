@@ -54,7 +54,9 @@
     "installerIcon": "desktop/icons/icon.ico",
     "uninstallerIcon": "desktop/icons/icon.ico",
     "deleteAppDataOnUninstall": false,
-    "include": "desktop/installer.nsh"
+    "include": "desktop/installer.nsh",
+    "differentialPackage": false,
+    "packElevateHelper": false
   },
   "portable": {
     "artifactName": "Aerogram-Portable-${version}.${ext}"

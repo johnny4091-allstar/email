@@ -5,7 +5,7 @@ import { useNet } from './shims/socket.js';
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
-export async function runEngine({ link, services = {}, createEngine, patience = 3500 }) {
+export async function runEngine({ link, services = {}, updates = null, createEngine, patience = 3500 }) {
   const bridge = openBridge(link), { tell } = bridge;
   let page = null; // the interface's page, while there is one
   let host = null, foreground = false, stopping = false, runs = 0, taps = Promise.resolve();
@@ -83,7 +83,7 @@ export async function runEngine({ link, services = {}, createEngine, patience = 
   });
 
   const hello = await bridge.ask('hello');
-  host = webviewHost(bridge, hello, services);
+  host = webviewHost(bridge, hello, services, updates);
   useNet(host.net);
   try {
     const engine = await createEngine(host);

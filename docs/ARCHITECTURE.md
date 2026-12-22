@@ -63,6 +63,7 @@ host = {
                                  // Then, also after a restart, comes the event 'wake' with { keys }. Listen for it while the part is made, not in start()
   notify({ id, title, body, account, message, actions }), dismiss(id), badge(count),
   openExternal(url),             // https and mailto only
+  update: { … },                 // new versions of the app, described in docs/UPDATES.md. Missing where there is nothing to install
   online(),                      // sync; and events: host.on('online' | 'offline' | 'resume', fn)
   log(level, text),              // never message content, addresses or secrets
 }
@@ -134,6 +135,7 @@ What a commit means for the server:
 | `runRule { rule }` | over all mail on the device; `{ ops, matched, unknown }`. The ops, with `old` values, are already applied: record them for Undo |
 | `alwaysTo { email \| emails, bucket }` | `focused` or `other`: remembers it for the sender, or for several, and moves what is in the inbox, in all accounts. `null` forgets it and moves nothing. `{ ops }` with `old` values, already applied: record them for Undo |
 | `notificationAction { message, action, text?, key? }` | `archive`, `delete`, `read` or `reply`, from a button in a notification. `reply` sends `text` to the sender at once, with the usual quote. `key` belongs to one press of the button: the same key sends once. `notfound` when the message is gone |
+| `update`, `checkUpdate`, `installUpdate`, `setUpdates { automatic, channel }` | new versions of the app, see docs/UPDATES.md |
 
 ### Events
 
@@ -141,7 +143,7 @@ What a commit means for the server:
 `counts { [account]: { [folder]: { unread, total } } }`, `search { query, account, folder, ids, messages, more, done, failed }`,
 `signedIn` (Android stopped the app while the browser was open, and the sign-in is finished now): what `signIn`, `signInAgain` or `allow` would have answered, with
 `{ for: 'add', provider, ticket, email, name }`, `{ for: 'again', id, ok, needs }` or `{ for: 'allow', id, calendar, contacts, settings }`, else `{ error: { code, message } }`. The last one is kept for ten minutes, until the interface asks with `signedIn {}`, so it can come both ways,
-`open { message }` (a notification was tapped), `compose { to, cc, subject, body, attachments }` (a mailto link or a share).
+`update` (what the method of the same name answers), `open { message }` (a notification was tapped), `compose { to, cc, subject, body, attachments }` (a mailto link or a share).
 
 ## Rules everyone keeps
 

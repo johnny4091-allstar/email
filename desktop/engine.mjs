@@ -5,8 +5,9 @@ import tls from 'node:tls';
 import { nodeHost } from '../engine/host/node.js';
 import { createEngine } from '../engine/src/index.js';
 import { MailError } from '../engine/src/util.js';
+import { windowsUpdates } from './updates.mjs';
 
-const { dir, version, extraCa } = JSON.parse(process.argv[2]);
+const { dir, version, extraCa, update } = JSON.parse(process.argv[2]);
 // Companies often add their own certificates to Windows, so trust what the computer trusts.
 tls.setDefaultCACertificates([...new Set([...tls.getCACertificates('bundled'), ...tls.getCACertificates('system'), ...(extraCa ? [extraCa] : [])])]);
 
@@ -57,6 +58,7 @@ const host = nodeHost({
   },
 });
 host.cancelSignIn = () => closeDoor(new MailError('cancelled', 'Signing in was stopped.'));
+host.update = windowsUpdates({ ...update, version, config: UPDATES, busy: () => !!door, ask: (file, to) => ask('update-install', file, to) }); // eslint-disable-line no-undef -- filled in by tools/build.mjs
 
 // --- the interface --------------------------------------------------------------------------------------
 let online = true, ui = null, engine = null;

@@ -12,6 +12,7 @@ import { createPlanner } from './planner/index.js';
 import { createArrivals } from './arrivals.js';
 import { createSearch } from './search.js';
 import { createBulk } from './bulk.js';
+import { createUpdates } from './updates.js';
 
 /**
  * Every part is made by a function that takes `ctx` and returns any of:
@@ -66,6 +67,7 @@ export async function createEngine(host) {
   parts.planner = createPlanner(ctx);
   parts.search = createSearch(ctx);
   parts.bulk = createBulk(ctx);
+  parts.updates = createUpdates(ctx);
 
   const methods = {
     async init() { seen = 0; return { ...(await store.snapshot()), status: [...states.values()].map(({ key: _, ...s }) => s), platform: host.platform, version: host.version }; },

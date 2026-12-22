@@ -12,6 +12,8 @@ const root = fileURLToPath(new URL('..', import.meta.url)), want = process.argv.
 const pkg = JSON.parse(await readFile(`${root}/package.json`, 'utf8'));
 const servicesFile = `${root}/config/services.json`;
 const services = existsSync(servicesFile) ? JSON.parse(await readFile(servicesFile, 'utf8')) : {};
+const updatesFile = `${root}/config/updates.json`;
+const updates = existsSync(updatesFile) ? JSON.parse(await readFile(updatesFile, 'utf8')) : null;
 
 // Nothing in the interface may load from or talk to the network: pictures from the web arrive through the engine.
 export const POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'";
@@ -44,8 +46,8 @@ async function desktop() {
   await mkdir(out, { recursive: true });
   await buildUi(`${out}/ui`);
   const node = { bundle: true, platform: 'node', target: 'node24', format: 'esm', external: ['electron'], logLevel: 'warning', legalComments: 'none', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } };
-  await build({ ...node, entryPoints: { engine: `${root}/desktop/engine.mjs` }, outdir: out, outExtension: { '.js': '.mjs' }, define: { SERVICES: JSON.stringify({ ...services, google: services.google && { desktop: services.google.desktop } }) } });
-  await build({ ...node, entryPoints: { main: `${root}/desktop/main.mjs` }, outdir: out, outExtension: { '.js': '.mjs' } });
+  await build({ ...node, entryPoints: { engine: `${root}/desktop/engine.mjs` }, outdir: out, outExtension: { '.js': '.mjs' }, define: { UPDATES: JSON.stringify(updates), SERVICES: JSON.stringify({ ...services, google: services.google && { desktop: services.google.desktop } }) } });
+  await build({ ...node, entryPoints: { main: `${root}/desktop/main.mjs` }, outdir: out, outExtension: { '.js': '.mjs' }, define: { UPDATES: JSON.stringify(updates) } });
   await build({ entryPoints: [`${root}/desktop/preload.cjs`], bundle: true, platform: 'node', format: 'cjs', external: ['electron'], outfile: `${out}/preload.cjs` });
   await cp(`${root}/desktop/icons`, `${out}/icons`, { recursive: true });
   await writeFile(`${out}/package.json`, JSON.stringify({ name: 'aerogram-mail', productName: 'Aerogram', version: pkg.version, description: 'Mail, calendar and contacts for all your accounts', author: pkg.author || 'Aerogram', main: 'main.mjs', type: 'module' }, null, 2));
@@ -57,11 +59,12 @@ async function android() {
   await buildUi(`${out}/ui`);
   if (!existsSync(make)) return console.warn('The Android engine bundle is not there yet');
   const { bundleEngine } = await import(make);
-  await bundleEngine({ out: `${out}/engine`, services });
+  await bundleEngine({ out: `${out}/engine`, services, updates });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!existsSync(servicesFile)) console.warn('config/services.json is missing: signing in with Google and Microsoft stays switched off. See docs/SETUP.md.');
+  if (!updates) console.warn('config/updates.json is missing: these apps cannot be updated. See docs/SETUP.md.');
   if (all || want.includes('desktop')) await desktop();
   if (all || want.includes('android')) await android();
   console.log('Built', all ? 'desktop and android' : want.join(' and '));

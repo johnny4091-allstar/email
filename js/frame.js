@@ -6,6 +6,8 @@ import { delivered, findMessage, loadThread } from './live.js';
 import { fmtStamp, sameDay } from './lib/dates.js';
 import { html, Btn, DialogHead, DRAWER, backButton, layerBack, layersOpen, openDialog } from './lib/ui.js';
 import * as act from './actions.js';
+import { platform } from './backend.js';
+import { updateLine } from './updates.js';
 
 const matches = (q) => matchMedia(q).matches;
 
@@ -41,10 +43,10 @@ export function troubleOf({ accounts, states, online = true, engine = true }) {
 let closed = null, since = { key: null, at: 0 }, waker;
 /** The line to show now: not one that was closed, until something else is the matter, and not one that may be over in a moment. */
 export function lineNow({ engine = true } = {}, now = Date.now()) {
-  const t = troubleOf({ accounts: state.accounts, states: last, online: navigator.onLine !== false, engine });
+  const t = troubleOf({ accounts: state.accounts, states: last, online: navigator.onLine !== false, engine }) || updateLine(ui.update, { android: platform === 'android' });
   if (t?.key !== since.key) since = { key: t?.key ?? null, at: now };
   if (!t || t.key !== closed) closed = null;
-  if (!t || t.key === closed) return null;
+  if (!t || (t.key === closed && !t.stay)) return null;
   const left = t.soon ? since.at + 4000 - now : 0;
   if (left > 0) { clearTimeout(waker); waker = setTimeout(() => setUI({}), left + 20); return null; }
   return t;

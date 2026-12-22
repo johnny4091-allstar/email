@@ -9,10 +9,11 @@ import { FIELDS, OPS, ACTIONS, ruleMatches } from '../rules.js';
 import { plain } from '../search.js';
 import { cleanHtml, holdRemote } from '../lib/mailbody.js';
 import { providerById } from '../data/providers.js';
-import { DAY, startOfDay, toDateInput, toTimeInput, fromInputs, fmtWhen, fmtTime } from '../lib/dates.js';
+import { DAY, startOfDay, toDateInput, toTimeInput, fromInputs, fmtWhen, fmtStamp, fmtTime } from '../lib/dates.js';
 import { openAddAccount, openServers, openSignInAgain, removeAccount, connection, serverLine, useRequest, Busy, Swatches, Trouble, COLORS, RANGES } from './accounts.js';
 import { DAV, signInName } from './connect.js';
 import { openShortcuts } from './keys.js';
+import { updateWords } from '../updates.js';
 
 const SECTIONS = [
   { id: 'general', name: 'General', icon: 'sliders-horizontal' },
@@ -58,7 +59,7 @@ const INDEX = [
     ['accounts', 'list', 'Password and servers', 'imap smtp sign in again change sync calendar contacts'],
     ...(platform === 'android' ? [['device', 'notices', 'Notifications from Android', 'permission allow alerts'], ['device', 'battery', 'New mail while the app is closed', 'background battery saving late autostart'], ['device', 'links', 'Mail addresses in other apps', 'default mailto links']]
       : [['device', 'tray', 'Keep running when the window is closed', 'notification area tray background close quit'], ['device', 'login', 'Start with Windows', 'autostart sign in boot'], ['device', 'default', 'Default mail app', 'mailto links windows']]),
-    ['about', 'version', 'Version', 'number build'], ['about', 'stored', 'What is stored where', 'privacy data files password encrypted folder'], ['about', 'licences', 'Licences', 'open source software'],
+    ['about', 'version', 'Version', 'number build'], ['about', 'updates', 'New versions', 'update upgrade automatic check install beta test'], ['about', 'stored', 'What is stored where', 'privacy data files password encrypted folder'], ['about', 'licences', 'Licences', 'open source software'],
   ]),
 ];
 
@@ -607,13 +608,29 @@ const STORED = platform === 'android' ? [
 const WHERE = [...STORED,
   ['Only here', 'Rules, categories, templates, signatures, snoozed and pinned mail, and all settings. They are not copied to your other devices.'],
   ['Mail on its way', 'It travels encrypted and directly between this device and your mail providers. No other server sees it.'],
+  ['New versions', 'Aerogram asks the update server a few times a day. It learns the version and whether it is for Windows or Android, nothing about you or your mail.'],
   ['Adding an account', 'To find the servers, Aerogram asks the domain behind the @ and a public list by Mozilla. They learn the domain, not your address.'],
 ];
+function Updates() {
+  const u = useApp().ui.update;
+  if (!u) return null;
+  const android = platform === 'android', w = updateWords(u, { android, when: u.checked ? fmtStamp(u.checked) : '' });
+  return html`<${Group} title="New versions">
+    <${Row} id="updates" label=${w.text} hint=${w.hint}>${w.busy ? html`<${Busy} />` : html`<span class="acts">
+      ${w.page && html`<${Btn} onClick=${() => open(u.page, '_blank', 'noopener')}>Download by hand<//>`}
+      ${w.button && html`<${Btn} kind=${w.check ? 'line' : 'solid'} onClick=${() => ask(w.check ? 'checkUpdate' : 'installUpdate')}>${w.button}<//>`}</span>`}<//>
+    ${u.version && u.notes && html`<details><summary>What is new in version ${u.version}</summary><p class="pre">${u.notes}</p></details>`}
+    ${u.how === 'self' && u.state !== 'off' && html`
+      <${Row} id="update-auto" for="up-auto" label=${android ? 'Load new versions automatically' : 'Install new versions automatically'} hint=${android ? 'Over a connection that does not cost extra. Android always asks you before it installs one.' : 'Loaded over a connection that does not cost extra, and installed when Aerogram starts. Without this you are only told.'}><${Switch} id="up-auto" label="Install new versions automatically" on=${u.automatic} onChange=${(automatic) => ask('setUpdates', { automatic })} /><//>
+      <${Row} id="update-channel" label="Which versions" hint=${u.channel === 'beta' ? 'Test versions come earlier and can have faults. When you go back, the version you have stays until a newer normal one is out.' : 'Test versions come earlier and can have faults.'}><${Segmented} label="Which versions" value=${u.channel} onChange=${(channel) => ask('setUpdates', { channel })} options=${[{ v: 'stable', label: 'Normal' }, { v: 'beta', label: 'Test' }]} /><//>`}
+  <//>`;
+}
 function About() {
   const [list, setList] = useState(null), [d] = useDevice();
   const show = (e) => { if (e.currentTarget.open && !list) import('../data/licences.js').then((m) => setList(m.LICENCES.filter((x) => !x.on || x.on === platform)), () => setList([])); };
   return html`
     <${Row} id="version" label=${`Aerogram ${state.version && state.version !== 'live' ? state.version : ''}`} hint=${platform === 'android' ? `For Android${d?.webview ? `, with WebView ${d.webview}` : ''}` : 'For Windows'}><//>
+    <${Updates} />
     <${Group} title="What is stored where"><dl class="where" data-row="stored">${WHERE.map(([k, v]) => html`<div key=${k}><dt>${k}</dt><dd>${v}</dd></div>`)}</dl><//>
     <${Group} title="Licences"><p class="mute">Aerogram uses free software by other people. Thank you.</p>
       <details data-row="licences" onToggle=${show}><summary>Show the programs and their licences</summary>

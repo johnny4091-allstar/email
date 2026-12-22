@@ -1,0 +1,28 @@
+# Setup of the update server on render.com. See docs/ADMIN.md.
+# Nothing is updated by itself: a new version of the server goes online only when the owner says so.
+services:
+  - type: web
+    name: aerogram-updates
+    runtime: node
+    rootDir: admin
+    plan: 0.5c-512mb
+    region: oregon
+    branch: claude/festive-feynman-akt4n5
+    autoDeployTrigger: "off"
+    buildCommand: node --version
+    # Until the owner has an own address, the one Render gives is used.
+    startCommand: AEROGRAM_ADMIN_URL="${AEROGRAM_ADMIN_URL:-$RENDER_EXTERNAL_URL}" exec node server.mjs
+    healthCheckPath: /health
+    disk:
+      name: data
+      mountPath: /var/data
+      sizeGB: 5
+    envVars:
+      - key: NODE_VERSION
+        value: 24.24.0
+      - key: HOST
+        value: 0.0.0.0
+      - key: AEROGRAM_ADMIN_PROXY
+        value: "1"
+      - key: AEROGRAM_ADMIN_DATA
+        value: /var/data/updates

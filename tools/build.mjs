@@ -15,14 +15,18 @@ const services = existsSync(servicesFile) ? JSON.parse(await readFile(servicesFi
 // Nothing in the interface may load from or talk to the network: pictures from the web arrive through the engine.
 export const POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'";
 
+/** The page as the apps show it: own fonts, nothing from the web, the policy above. */
+export function appPage(page, policy = POLICY) {
+  page = page.replace(/<link rel="preconnect"[^>]*>\n?/g, '').replace(/<link rel="stylesheet" href="https:\/\/fonts\.googleapis[^>]*>/, '<link rel="stylesheet" href="vendor/fonts/fonts.css">').replace(/<meta name="claude:search"[^>]*>\n?/, '');
+  if (/https?:\/\//.test(page)) throw new Error('index.html still loads something from the web');
+  return page.replace('<meta charset="utf-8">', `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${policy}">`);
+}
+
 export async function buildUi(out) {
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   for (const d of ['js', 'css', 'vendor']) await cp(`${root}/${d}`, `${out}/${d}`, { recursive: true });
-  let page = await readFile(`${root}/index.html`, 'utf8');
-  page = page.replace(/<link rel="preconnect"[^>]*>\n?/g, '').replace(/<link rel="stylesheet" href="https:\/\/fonts\.googleapis[^>]*>/, '<link rel="stylesheet" href="vendor/fonts/fonts.css">').replace(/<meta name="claude:search"[^>]*>\n?/, '');
-  page = page.replace('<meta charset="utf-8">', `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${POLICY}">`);
-  if (/https?:\/\//.test(page)) throw new Error('index.html still loads something from the web');
+  const page = appPage(await readFile(`${root}/index.html`, 'utf8'));
   await writeFile(`${out}/index.html`, page);
 }
 

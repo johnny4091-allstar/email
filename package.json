@@ -6,13 +6,23 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "build": "node tools/build.mjs",
+    "desktop": "node tools/build.mjs desktop && electron build/desktop",
+    "package:windows": "bash tools/package-windows.sh",
+    "testserver": "node tools/testserver/server.mjs",
+    "test:engine": "node --no-warnings --test \"engine/test/*.test.js\""
   },
   "devDependencies": {
+    "@noble/hashes": "2.5.1",
+    "buffer": "6.0.3",
     "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
-    "smtp-server": "3.23.0"
+    "events": "3.3.0",
+    "readable-stream": "4.8.0",
+    "smtp-server": "3.23.0",
+    "string_decoder": "1.4.0"
   },
   "dependencies": {
     "imapflow": "2.15.1",

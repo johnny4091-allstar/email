@@ -198,13 +198,14 @@ app.on('second-instance', (_, argv) => { const link = linkIn(argv); if (link) ma
 const trusted = (e) => e.senderFrame?.url.startsWith(`${ORIGIN}/`) && e.sender === win?.webContents;
 ipcMain.on('interface-ready', (e) => { if (e.sender === win?.webContents) connect(); });
 ipcMain.on('look', (e, look) => { if (trusted(e) && ['dark', 'light', 'system'].includes(look)) { settings.look = look; nativeTheme.themeSource = look; saveSettings(); } });
-ipcMain.handle('shell-settings', (e, patch) => {
+const isDefaultMail = async () => { try { return WINDOWS && (await app.getApplicationInfoForProtocol('mailto:x')).path.toLowerCase() === process.execPath.toLowerCase(); } catch { return false; } };
+ipcMain.handle('shell-settings', async (e, patch) => {
   if (!trusted(e)) return null;
   if (typeof patch?.tray === 'boolean') settings.tray = patch.tray;
   if (typeof patch?.startWithWindows === 'boolean') { settings.startWithWindows = patch.startWithWindows; if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: patch.startWithWindows, args: ['--hidden'] }); }
   if (patch?.defaultMail) { if (WINDOWS) shell.openExternal('ms-settings:defaultapps'); }
   saveSettings();
-  return { tray: settings.tray, startWithWindows: settings.startWithWindows, defaultMail: app.isDefaultProtocolClient('mailto'), version: app.getVersion() };
+  return { tray: settings.tray, startWithWindows: settings.startWithWindows, defaultMail: await isDefaultMail(), version: app.getVersion() };
 });
 ipcMain.handle('print', async (e, html, title) => { // a window without scripts or network, only for the printer
   if (!trusted(e)) return false;
@@ -231,7 +232,6 @@ app.whenReady().then(async () => {
     s.setPermissionCheckHandler((_, name) => name === 'clipboard-sanitized-write');
     s.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'ftp://*/*'] }, (_, done) => done({ cancel: true })); // the window has no network
   }
-  if (app.isPackaged && WINDOWS) app.setAsDefaultProtocolClient('mailto');
   startEngine();
   createWindow({ hidden: process.argv.includes('--hidden') });
   createTray();

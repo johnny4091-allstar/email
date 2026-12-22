@@ -1,0 +1,63 @@
+{
+  "$schema": "../node_modules/app-builder-lib/scheme.json",
+  "appId": "app.aerogram.mail",
+  "productName": "Aerogram",
+  "copyright": "Aerogram",
+  "electronVersion": "45.8.2",
+  "directories": {
+    "app": "build/desktop",
+    "output": "dist/windows",
+    "buildResources": "desktop/icons"
+  },
+  "files": [
+    "**/*"
+  ],
+  "asar": true,
+  "npmRebuild": false,
+  "electronLanguages": [
+    "en-US"
+  ],
+  "electronFuses": {
+    "runAsNode": false,
+    "enableNodeOptionsEnvironmentVariable": false,
+    "enableNodeCliInspectArguments": false,
+    "enableEmbeddedAsarIntegrityValidation": true,
+    "onlyLoadAppFromAsar": true,
+    "enableCookieEncryption": true,
+    "grantFileProtocolExtraPrivileges": false
+  },
+  "win": {
+    "icon": "desktop/icons/icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      },
+      {
+        "target": "portable",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "artifactName": "Aerogram-${version}-${arch}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "artifactName": "Aerogram-Setup-${version}.${ext}",
+    "createDesktopShortcut": true,
+    "shortcutName": "Aerogram",
+    "installerIcon": "desktop/icons/icon.ico",
+    "uninstallerIcon": "desktop/icons/icon.ico",
+    "deleteAppDataOnUninstall": false,
+    "include": "desktop/installer.nsh"
+  },
+  "portable": {
+    "artifactName": "Aerogram-Portable-${version}.${ext}"
+  },
+  "publish": null
+}

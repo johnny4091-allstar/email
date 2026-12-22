@@ -24,6 +24,7 @@ import { createSearch } from './search.js';
  *   change(ops, { from: 'server' | 'engine' })      the way every part changes data (see store.apply)
  *   status(accountId, state, text, progress)        'idle' | 'syncing' | 'offline' | 'signin' | 'error'
  *   lock(key, job)                                  one job at a time per key
+ *   sync({ account, reason })                       run a pass over one account or all
  *   parts.accounts, .sync, .outbox, .content, .planner, .arrivals, .search
  */
 export async function createEngine(host) {
@@ -78,6 +79,7 @@ export async function createEngine(host) {
           await parts.outbox.syncAccount?.(a, { reason });
           await parts.sync.syncAccount(a, { reason });
           await parts.planner.syncAccount?.(a, { reason });
+          await parts.arrivals.syncAccount?.(a, { reason });
           ctx.status(a.id, 'idle');
           return true;
         } catch (e) { ctx.fail(a.id, e); return false; }
@@ -87,7 +89,7 @@ export async function createEngine(host) {
     async removeAccount({ id }) {
       const a = await store.account(id);
       if (!a) return { ok: true };
-      for (const p of [parts.sync, parts.outbox, parts.planner, parts.content, parts.accounts]) await p.removeAccount?.(a);
+      for (const p of [parts.sync, parts.outbox, parts.planner, parts.arrivals, parts.content, parts.accounts]) await p.removeAccount?.(a);
       await db.run(
         ['DELETE FROM words WHERE rowid IN (SELECT n FROM messages WHERE account = ?)', [id]],
         ...['bodies', 'files', 'places'].map((t) => [`DELETE FROM ${t} WHERE message IN (SELECT id FROM messages WHERE account = ?)`, [id]]),
@@ -96,6 +98,7 @@ export async function createEngine(host) {
       return { ok: true };
     },
   };
+  ctx.sync = methods.sync;
   /** Turn an error into the state the person sees for this account. */
   ctx.fail = (account, e) => {
     const known = e instanceof MailError ? e : new MailError('server', 'Something went wrong while checking this mailbox. It will be tried again.', { cause: e });
@@ -118,7 +121,7 @@ export async function createEngine(host) {
         return { result: (await methods[method](params ?? {})) ?? null };
       } catch (e) {
         if (!(e instanceof MailError)) host.log('error', `${method}: ${e?.stack || e}`);
-        return { error: e instanceof MailError ? { code: e.code, message: e.message } : { code: 'server', message: 'Something went wrong. Please try again.' } };
+        return { error: e instanceof MailError ? { code: e.code, message: e.message, ...(e.reason && { reason: e.reason }), ...(e.help && { help: e.help }) } : { code: 'server', message: 'Something went wrong. Please try again.' } };
       }
     },
     /** background: a short run without the interface (Android): one pass over every account, no lasting connections. */

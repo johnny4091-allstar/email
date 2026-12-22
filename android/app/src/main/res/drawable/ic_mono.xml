@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- For themed icons: only the shape counts, Android colours it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="432" android:viewportHeight="432">
+    <path android:pathData="M146,157H286A16,16 0 0 1 302,173V259A16,16 0 0 1 286,275H146A16,16 0 0 1 130,259V173A16,16 0 0 1 146,157Z" android:strokeColor="#FFFFFF" android:strokeWidth="18" android:strokeLineJoin="round" />
+    <path android:pathData="M149.5,188.8L216,233.7L282.5,188.8" android:strokeColor="#FFFFFF" android:strokeWidth="18" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

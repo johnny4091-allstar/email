@@ -1,9 +1,10 @@
 // The engine's copy of the mailbox. apply() is the only way data changes, whether the change came from the
 // interface or from a server, so the database, the search index and the interface always agree.
 import { marks, chunks } from './db.js';
-import { same } from './util.js';
+import { keyedLock, same } from './util.js';
+import { toText } from './mime/html.js';
 
-export const DOCS = ['categories', 'contacts', 'calendars', 'events', 'taskLists', 'tasks', 'rules', 'templates', 'blocked'];
+export const DOCS = ['categories', 'contacts', 'calendars', 'events', 'taskLists', 'tasks', 'rules', 'templates', 'blocked', 'buckets'];
 export const ROLES = ['inbox', 'drafts', 'sent', 'archive', 'junk', 'trash'];
 /** Folders that exist only on this device. */
 export const LOCAL = ['outbox', 'scheduled'];
@@ -20,6 +21,7 @@ const DEFAULTS = {
 };
 
 export function createStore({ db, emit }) {
+  const lock = keyedLock();
   const column = (m) => [m.account, m.folder, m.thread ?? null, m.date || Date.now(), m.unread ? 1 : 0, m.flagged ? 1 : 0, m.pinned ? 1 : 0, m.snoozedUntil || null, m.sendAt || null, m.msgid ?? null];
   const light = (m) => { const x = { ...m }; for (const k of HEAVY) delete x[k]; return x; };
   const open = ({ private: _, ...patch }) => patch; // what the interface may see of an account
@@ -77,80 +79,81 @@ export function createStore({ db, emit }) {
      * from 'engine': a local change by the engine itself (a snooze that ended, a rule). Marked like 'ui', sent to the interface like 'server'.
      * Returns [{ op, before, after }] for the ops that did something.
      */
-    async apply(ops, { from = 'ui', wait = 0 } = {}) {
-      const done = [], sql = [], fresh = new Map(); // fresh: rows changed earlier in this batch
-      const wish = from !== 'server';
-      const load = async (id) => (fresh.has(id) ? fresh.get(id) : store.row(id));
-      const words = (m, body) => { // rewrite the search entry of one message
-        sql.push(['DELETE FROM words WHERE rowid = (SELECT n FROM messages WHERE id = ?)', [m.id]], ['INSERT INTO words (rowid, subject, people, text, files) SELECT n, ?, ?, COALESCE(?, (SELECT text FROM bodies WHERE message = ?), ?), ? FROM messages WHERE id = ?', [m.subject || '', peopleText(m), body ?? null, m.id, m.preview || '', filesText(m), m.id]]);
-      };
-      for (const op of ops) {
-        const { kind, c } = op;
-        if (c === 'messages') {
-          const id = op.id ?? op.item.id, old = await load(id);
-          if (kind === 'remove') {
-            if (!old || old.deleted) continue;
-            const known = old.srv || old.dirty;
-            if (wish && known) sql.push(['UPDATE messages SET deleted = 1, dirty = 1, wait = ? WHERE id = ?', [Date.now() + wait, id]]);
-            else for (const t of [['places', 'message'], ['bodies', 'message'], ['files', 'message']]) sql.push([`DELETE FROM ${t[0]} WHERE ${t[1]} = ?`, [id]]);
-            sql.push(['DELETE FROM words WHERE rowid = (SELECT n FROM messages WHERE id = ?)', [id]]);
-            if (!(wish && known)) sql.push(['DELETE FROM messages WHERE id = ?', [id]]);
-            fresh.set(id, wish && known ? { ...old, deleted: 1, dirty: 1 } : undefined);
-            done.push({ op, before: old.json, after: null });
-            continue;
-          }
-          if (kind === 'set' && (!old || old.deleted)) continue;
-          // An `add` of an id that waits to be deleted is an Undo: the message simply stays.
-          const given = kind === 'add' ? op.item : op.patch, before = old?.json ?? null;
-          const after = light({ ...(before || {}), ...given, id });
-          const srv = op.srv !== undefined ? (op.srv && { ...(old?.srv || {}), ...op.srv }) : old?.srv ?? null;
-          const dirty = differs(after, srv) ? 1 : 0;
-          sql.push(['INSERT INTO messages (id, account, folder, thread, date, unread, flagged, pinned, snoozed, sendat, msgid, json, srv, dirty, deleted, wait) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0) ON CONFLICT (id) DO UPDATE SET account = excluded.account, folder = excluded.folder, thread = excluded.thread, date = excluded.date, unread = excluded.unread, flagged = excluded.flagged, pinned = excluded.pinned, snoozed = excluded.snoozed, sendat = excluded.sendat, msgid = excluded.msgid, json = excluded.json, srv = excluded.srv, dirty = excluded.dirty, deleted = 0, wait = 0', [id, ...column(after), JSON.stringify(after), srv && JSON.stringify(srv), dirty]]);
-          const text = given.html !== undefined || given.text !== undefined;
-          if (text) sql.push(['INSERT INTO bodies (message, html, text, designed) VALUES (?, ?, ?, ?) ON CONFLICT (message) DO UPDATE SET html = excluded.html, text = excluded.text, designed = excluded.designed', [id, given.html ?? null, given.text ?? null, after.designed ? 1 : 0]]);
-          if (text || !old || old.deleted || ['subject', 'from', 'to', 'cc', 'bcc', 'attachments', 'preview'].some((k) => k in given && !same(given[k], before[k]))) words(after, given.text);
-          fresh.set(id, { ...(old || {}), json: after, srv, dirty, deleted: 0 });
-          done.push({ op, before: old?.deleted ? null : before, after });
-        } else if (c === 'accounts') {
-          const id = op.id ?? op.item.id, old = await db.get('SELECT json FROM accounts WHERE id = ?', [id]);
-          if (kind === 'remove') { sql.push(['DELETE FROM accounts WHERE id = ?', [id]]); done.push({ op, before: old && JSON.parse(old.json), after: null }); continue; }
-          if (kind === 'set' && !old) continue;
-          const earlier = done.findLast((d) => d.op.c === 'accounts' && d.after?.id === id)?.after, before = earlier || (old ? JSON.parse(old.json) : null);
-          const { private: secret, ...after } = { ...(before || {}), ...(kind === 'add' ? op.item : op.patch), id };
-          sql.push(['INSERT INTO accounts (id, pos, json, private) VALUES (?, (SELECT COALESCE(MAX(pos), 0) + 1 FROM accounts), ?, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json', [id, JSON.stringify(after), JSON.stringify(secret || {})]]);
-          done.push({ op, before, after });
-        } else if (c === 'settings') {
-          const before = await store.settings(), after = { ...before, ...op.patch };
-          sql.push(['INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v', ['settings', JSON.stringify(after)]]);
-          done.push({ op, before, after });
-        } else {
-          if (!DOCS.includes(c)) throw new Error(`No collection "${c}"`);
-          const id = op.id ?? op.item.id, key = `${c}/${id}`, old = fresh.has(key) ? fresh.get(key) : await store.doc(c, id);
-          if (kind === 'remove') {
-            if (!old || old.deleted) continue;
-            if (wish && old.remote) sql.push(['UPDATE docs SET deleted = 1, dirty = 1 WHERE c = ? AND id = ?', [c, id]]);
-            else sql.push(['DELETE FROM docs WHERE c = ? AND id = ?', [c, id]]);
-            fresh.set(key, wish && old.remote ? { ...old, deleted: 1 } : undefined);
-            done.push({ op, before: old.json, after: null });
-            continue;
-          }
-          if (kind === 'set' && (!old || old.deleted)) continue;
-          const before = old?.json ?? null, after = { ...(before || {}), ...(kind === 'add' ? op.item : op.patch), id };
-          const remote = op.remote !== undefined ? op.remote : old?.remote ?? null, dirty = wish ? 1 : 0;
-          sql.push(['INSERT INTO docs (c, id, pos, json, remote, dirty, deleted) VALUES (?, ?, (SELECT COALESCE(MAX(pos), 0) + 1 FROM docs WHERE c = ?), ?, ?, ?, 0) ON CONFLICT (c, id) DO UPDATE SET json = excluded.json, remote = excluded.remote, dirty = excluded.dirty, deleted = 0', [c, id, c, JSON.stringify(after), remote && JSON.stringify(remote), dirty]]);
-          fresh.set(key, { ...(old || {}), json: after, remote, deleted: 0 });
-          done.push({ op, before: old?.deleted ? null : before, after });
-        }
-      }
-      if (sql.length) await db.run(...sql);
-      if (from !== 'ui' && done.length) emit('patch', { ops: done.map(({ op, after }) => (op.kind === 'remove' ? { kind: 'remove', c: op.c, id: op.id } : op.kind === 'add' ? { kind: 'add', c: op.c, item: after } : { kind: 'set', c: op.c, id: op.id, patch: op.c === 'messages' ? light(op.patch) : op.c === 'accounts' ? open(op.patch) : op.patch })) });
-      return done;
-    },
+    apply: (ops, options) => lock('apply', () => applyNow(ops, options)), // reads, then writes: one at a time, or a change could be lost
     /** Change the private part of an account: servers, sync choices, state. */
-    async setPrivate(id, patch) {
+    setPrivate: (id, patch) => lock(`private:${id}`, async () => {
       const a = await store.account(id);
       if (a) await db.run(['UPDATE accounts SET private = ? WHERE id = ?', [JSON.stringify({ ...a.private, ...patch }), id]]);
-    },
+    }),
   };
+  async function applyNow(ops, { from = 'ui', wait = 0 } = {}) {
+    const done = [], sql = [], fresh = new Map(); // fresh: rows changed earlier in this batch
+    const wish = from !== 'server';
+    const load = async (id) => (fresh.has(id) ? fresh.get(id) : store.row(id));
+    const words = (m, body) => { // rewrite the search entry of one message
+      sql.push(['DELETE FROM words WHERE rowid = (SELECT n FROM messages WHERE id = ?)', [m.id]], ['INSERT INTO words (rowid, subject, people, text, files) SELECT n, ?, ?, COALESCE(?, (SELECT text FROM bodies WHERE message = ?), ?), ? FROM messages WHERE id = ?', [m.subject || '', peopleText(m), body ?? null, m.id, m.preview || '', filesText(m), m.id]]);
+    };
+    for (const op of ops) {
+      const { kind, c } = op;
+      if (c === 'messages') {
+        const id = op.id ?? op.item.id, old = await load(id);
+        if (kind === 'remove') {
+          if (!old || old.deleted) continue;
+          const known = old.srv || old.dirty;
+          if (wish && known) sql.push(['UPDATE messages SET deleted = 1, dirty = 1, wait = ? WHERE id = ?', [Date.now() + wait, id]]);
+          else for (const t of [['places', 'message'], ['bodies', 'message'], ['files', 'message']]) sql.push([`DELETE FROM ${t[0]} WHERE ${t[1]} = ?`, [id]]);
+          sql.push(['DELETE FROM words WHERE rowid = (SELECT n FROM messages WHERE id = ?)', [id]]);
+          if (!(wish && known)) sql.push(['DELETE FROM messages WHERE id = ?', [id]]);
+          fresh.set(id, wish && known ? { ...old, deleted: 1, dirty: 1 } : undefined);
+          done.push({ op, before: old.json, after: null });
+          continue;
+        }
+        if (kind === 'set' && (!old || old.deleted)) continue;
+        // An `add` of an id that waits to be deleted is an Undo: the message simply stays.
+        const given = kind === 'add' ? op.item : op.patch, before = old?.json ?? null;
+        const after = light({ ...(before || {}), ...given, id });
+        const srv = op.srv !== undefined ? (op.srv && { ...(old?.srv || {}), ...op.srv }) : old?.srv ?? null;
+        const dirty = differs(after, srv) ? 1 : 0;
+        sql.push(['INSERT INTO messages (id, account, folder, thread, date, unread, flagged, pinned, snoozed, sendat, msgid, json, srv, dirty, deleted, wait) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0) ON CONFLICT (id) DO UPDATE SET account = excluded.account, folder = excluded.folder, thread = excluded.thread, date = excluded.date, unread = excluded.unread, flagged = excluded.flagged, pinned = excluded.pinned, snoozed = excluded.snoozed, sendat = excluded.sendat, msgid = excluded.msgid, json = excluded.json, srv = excluded.srv, dirty = excluded.dirty, deleted = 0, wait = 0', [id, ...column(after), JSON.stringify(after), srv && JSON.stringify(srv), dirty]]);
+        const text = given.html !== undefined || given.text !== undefined;
+        if (text) sql.push(['INSERT INTO bodies (message, html, text, designed) VALUES (?, ?, ?, ?) ON CONFLICT (message) DO UPDATE SET html = excluded.html, text = excluded.text, designed = excluded.designed', [id, given.html ?? null, given.text ?? null, after.designed ? 1 : 0]]);
+        if (text || !old || old.deleted || ['subject', 'from', 'to', 'cc', 'bcc', 'attachments', 'preview'].some((k) => k in given && !same(given[k], before[k]))) words(after, given.text ?? (given.html ? toText(given.html) : undefined));
+        fresh.set(id, { ...(old || {}), json: after, srv, dirty, deleted: 0 });
+        done.push({ op, before: old?.deleted ? null : before, after });
+      } else if (c === 'accounts') {
+        const id = op.id ?? op.item.id, old = await db.get('SELECT json FROM accounts WHERE id = ?', [id]);
+        if (kind === 'remove') { sql.push(['DELETE FROM accounts WHERE id = ?', [id]]); done.push({ op, before: old && JSON.parse(old.json), after: null }); continue; }
+        if (kind === 'set' && !old) continue;
+        const earlier = done.findLast((d) => d.op.c === 'accounts' && d.after?.id === id)?.after, before = earlier || (old ? JSON.parse(old.json) : null);
+        const { private: secret, ...after } = { ...(before || {}), ...(kind === 'add' ? op.item : op.patch), id };
+        sql.push(['INSERT INTO accounts (id, pos, json, private) VALUES (?, (SELECT COALESCE(MAX(pos), 0) + 1 FROM accounts), ?, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json', [id, JSON.stringify(after), JSON.stringify(secret || {})]]);
+        done.push({ op, before, after });
+      } else if (c === 'settings') {
+        const before = await store.settings(), after = { ...before, ...op.patch };
+        sql.push(['INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v', ['settings', JSON.stringify(after)]]);
+        done.push({ op, before, after });
+      } else {
+        if (!DOCS.includes(c)) throw new Error(`No collection "${c}"`);
+        const id = op.id ?? op.item.id, key = `${c}/${id}`, old = fresh.has(key) ? fresh.get(key) : await store.doc(c, id);
+        if (kind === 'remove') {
+          if (!old || old.deleted) continue;
+          if (wish && old.remote) sql.push(['UPDATE docs SET deleted = 1, dirty = 1 WHERE c = ? AND id = ?', [c, id]]);
+          else sql.push(['DELETE FROM docs WHERE c = ? AND id = ?', [c, id]]);
+          fresh.set(key, wish && old.remote ? { ...old, deleted: 1 } : undefined);
+          done.push({ op, before: old.json, after: null });
+          continue;
+        }
+        if (kind === 'set' && (!old || old.deleted)) continue;
+        const before = old?.json ?? null, after = { ...(before || {}), ...(kind === 'add' ? op.item : op.patch), id };
+        const remote = op.remote !== undefined ? op.remote : old?.remote ?? null, dirty = wish ? 1 : 0;
+        sql.push(['INSERT INTO docs (c, id, pos, json, remote, dirty, deleted) VALUES (?, ?, (SELECT COALESCE(MAX(pos), 0) + 1 FROM docs WHERE c = ?), ?, ?, ?, 0) ON CONFLICT (c, id) DO UPDATE SET json = excluded.json, remote = excluded.remote, dirty = excluded.dirty, deleted = 0', [c, id, c, JSON.stringify(after), remote && JSON.stringify(remote), dirty]]);
+        fresh.set(key, { ...(old || {}), json: after, remote, deleted: 0 });
+        done.push({ op, before: old?.deleted ? null : before, after });
+      }
+    }
+    if (sql.length) await db.run(...sql);
+    if (from !== 'ui' && done.length) emit('patch', { ops: done.map(({ op, after }) => (op.kind === 'remove' ? { kind: 'remove', c: op.c, id: op.id } : op.kind === 'add' ? { kind: 'add', c: op.c, item: after } : { kind: 'set', c: op.c, id: op.id, patch: op.c === 'messages' ? light(op.patch) : op.c === 'accounts' ? open(op.patch) : op.patch })) });
+    return done;
+  }
   return store;
 }

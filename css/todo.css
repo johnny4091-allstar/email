@@ -79,7 +79,7 @@
 .todo .meta .who { max-width: 170px; }
 .todo .meta .late { color: var(--red); }
 .todo .meta .now { color: var(--link); }
-.todo .star:not(.on) { color: var(--line-2); }
+.todo .star:not(.on) { color: var(--mute); }
 .todo .star:hover { color: var(--ink); }
 .todo .star.on, .todo-detail .star.on { background: none; color: var(--link); }
 

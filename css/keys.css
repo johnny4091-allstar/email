@@ -18,6 +18,7 @@
 .shortcuts .seek { position: relative; flex: 1 1 220px; }
 .shortcuts .seek .ico { position: absolute; left: 10px; top: calc(50% - 8px); color: var(--mute); pointer-events: none; }
 .shortcuts .seek input[type="search"] { padding-left: 34px; }
+.shortcuts .dbody:focus-visible { outline-offset: -3px; }
 .shortcuts .kgroups { columns: 2; column-gap: 36px; }
 .shortcuts section { break-inside: avoid; padding-bottom: 18px; }
 .shortcuts h3 { padding: 4px 0 6px; font-size: 14px; }

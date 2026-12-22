@@ -172,6 +172,8 @@
   .set-prefs nav li button { min-height: 46px; }
   .set-prefs .page { flex: 1; padding: 8px 16px 32px; }
   .set-prefs .page > .lead { padding-top: 8px; }
+  .set-prefs .seg button { padding: 0 8px; }
+  .set-prefs [data-row="look"] .seg .ico { display: none; }
   .set-prefs .styles { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .set-prefs .styles button { grid-template-columns: 116px minmax(0, 1fr); align-items: center; }
   .set-prefs .styles svg { border: 0; border-right: 1px solid var(--line); height: 100%; background: var(--paper); }
@@ -195,4 +197,8 @@
   .set-add .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .set-add .srv { grid-template-columns: 90px minmax(0, 1fr); }
   .set-add .srv .field:first-of-type { grid-column: 1 / -1; }
+}
+@media (pointer: coarse) {
+  .set .swatch { position: relative; }
+  .set .swatch::after { content: ""; position: absolute; inset: -8px; }
 }

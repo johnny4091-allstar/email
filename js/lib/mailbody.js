@@ -3,6 +3,7 @@
 import DOMPurify from '../../vendor/purify.js';
 import { html, useRef, useLayoutEffect } from '../../vendor/preact-htm.js';
 import { pictureUrl } from '../data/pictures.js';
+import { plain } from '../search.js';
 
 const BASE = `
 :host{display:block}
@@ -23,15 +24,59 @@ details>summary::-webkit-details-marker{display:none}
 [data-ink=red]{color:var(--red)}[data-ink=orange]{color:light-dark(#b45309,#f5a65b)}[data-ink=green]{color:var(--ok)}[data-ink=blue]{color:light-dark(#1d56c4,#8db8ff)}[data-ink=purple]{color:light-dark(#7c3aad,#c79bf2)}[data-ink=grey]{color:var(--mute)}[data-ink=none]{color:var(--ink)}
 mark{background:var(--mark);color:inherit;border-radius:2px}`;
 
-const COMMON = { FORBID_TAGS: ['form', 'input', 'button', 'select', 'textarea', 'link', 'meta', 'base', 'iframe', 'object', 'embed', 'audio', 'video'], ALLOW_DATA_ATTR: true };
-/** Clean HTML to a fragment. Designed mail keeps its own styles; ordinary mail takes the app's colours. */
+const COMMON = { FORBID_TAGS: ['form', 'input', 'button', 'select', 'textarea', 'link', 'meta', 'base', 'iframe', 'object', 'embed', 'audio', 'video', 'svg', 'math', 'map', 'area'], ALLOW_DATA_ATTR: true };
+/** Clean HTML to a fragment. Designed mail keeps its own styles, also those from its head; ordinary mail takes the app's colours. */
 export function clean(source, { designed = false } = {}) {
-  return DOMPurify.sanitize(source || '', { ...COMMON, RETURN_DOM_FRAGMENT: true, FORBID_TAGS: designed ? COMMON.FORBID_TAGS : [...COMMON.FORBID_TAGS, 'style'], FORBID_ATTR: designed ? [] : ['style', 'color', 'bgcolor', 'class'] });
+  return DOMPurify.sanitize(source || '', { ...COMMON, RETURN_DOM_FRAGMENT: true, FORCE_BODY: designed, FORBID_TAGS: designed ? COMMON.FORBID_TAGS : [...COMMON.FORBID_TAGS, 'style'], FORBID_ATTR: designed ? [] : ['style', 'color', 'bgcolor', 'class'] });
 }
 /** Clean HTML to a string, for the editor and for pasted content. */
 export const cleanHtml = (source) => DOMPurify.sanitize(source || '', { ...COMMON, FORBID_TAGS: [...COMMON.FORBID_TAGS, 'style'], FORBID_ATTR: ['class', 'id', 'bgcolor'] });
-/** Does this message want pictures from the network? */
-export const hasRemote = (source) => /<img[^>]+(data-remote=|src=["']?https?:)/i.test(source || '');
+// What makes a style fetch something: any address that is not in the message itself.
+const FETCHES = /@import|(?:image-set|src)\(|url\(\s*["']?(?!["']?\s*(?:data:|#))/i, HTML = 'http://www.w3.org/1999/xhtml';
+/** A style sheet without its addresses. The browser reads it first, which undoes escapes, except in variables. */
+function calmSheet(css) {
+  let found = /@import/i.test(css);
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css); // reads without fetching, and ignores @import
+    const rules = [...sheet.cssRules].map((r) => r.cssText.replace(/url\((?:"(?:[^"\\]|\\.)*"|[^)]*)\)/gi, (u) => { if (!FETCHES.test(u)) return u; found = true; return 'none'; }));
+    return { found, css: rules.filter((r) => { const bad = FETCHES.test(r) || (r.includes('--') && r.includes('\\')); found ||= bad; return !bad; }).join('\n') };
+  } catch { return { found: true, css: '' }; }
+}
+/**
+ * Take out everything the browser would fetch: picture sources, backgrounds, addresses in styles. Returns true when there was any.
+ * `root` must not be on the page yet, because a picture starts loading the moment it gets there.
+ */
+export function holdRemote(root) {
+  let found = false;
+  for (const el of root.querySelectorAll('*')) {
+    const html = el.namespaceURI === HTML;
+    if (el.hasAttribute('data-remote')) found = true;
+    if (el.localName === 'style' && (FETCHES.test(el.textContent) || el.textContent.includes('\\'))) { const calm = calmSheet(el.textContent); el.textContent = calm.css; found ||= calm.found; }
+    for (const { name, value } of [...el.attributes]) {
+      const link = /^(xlink:)?href$/.test(name) && /^(a|area)$/i.test(el.localName);
+      const goes = name === 'srcset' ? !!value.trim() : /^(src|background|poster)$/.test(name) || (/^(xlink:)?href$/.test(name) && !link) ? !!value.trim() && !/^\s*(data:|cid:|blob:|#)/i.test(value)
+        : !html && !link && name !== 'style' && (FETCHES.test(value) || value.includes('\\'));
+      if (goes) { el.removeAttribute(name); found = true; }
+    }
+    if (el.hasAttribute('style')) for (const p of [...el.style]) { const v = el.style.getPropertyValue(p); if (FETCHES.test(v) || (p.startsWith('--') && v.includes('\\'))) { el.style.removeProperty(p); found = true; } }
+  }
+  return found;
+}
+const asked = [new Map(), new Map()];
+/** Does this message want anything from the network? */
+export function hasRemote(source, designed = false) {
+  const known = asked[designed ? 1 : 0], key = source || '';
+  if (!known.has(key)) { if (known.size > 100) known.clear(); known.set(key, holdRemote(clean(key, { designed }))); }
+  return known.get(key);
+}
+/** What a mail link asks for: { to, cc, subject, body }. */
+export function readMailto(href) {
+  const read = (s) => { try { return decodeURIComponent(s || ''); } catch { return s || ''; } }, [list, query = ''] = href.replace(/^mailto:/i, '').split('?');
+  const asks = Object.fromEntries(query.split('&').map((x) => { const i = x.indexOf('='); return [x.slice(0, i).toLowerCase(), read(x.slice(i + 1))]; }));
+  const people = (s) => String(s || '').split(/[,;]/).map((x) => x.trim()).filter((x) => /^[^\s@]+@[^\s@]+$/.test(x));
+  return { to: people(`${read(list)},${asks.to || ''}`), cc: people(asks.cc), subject: asks.subject || '', body: asks.body || '' };
+}
 
 function highlight(root, terms) {
   const want = terms.map((w) => w.toLowerCase()).filter((w) => w.length > 1);
@@ -54,36 +99,44 @@ function highlight(root, terms) {
   }
 }
 
-/** <${MailBody} html designed images=${bool} terms=${[]} onMailto=${(address) => {}} /> */
+/** <${MailBody} html designed images=${bool} terms=${[]} onMailto=${({ to, cc, subject, body }) => {}} /> */
 export function MailBody({ html: source, designed = false, images = false, terms = [], onMailto }) {
   const ref = useRef(), mailto = useRef(onMailto);
   mailto.current = onMailto;
+  const fill = (box) => {
+    const body = clean(source, { designed });
+    if (!images) holdRemote(body); // before it is on the page
+    for (const img of body.querySelectorAll('img')) {
+      const src = img.getAttribute('src') || '', remote = img.dataset.remote;
+      if (src.startsWith('cid:')) { const u = pictureUrl(src.slice(4)); if (u) img.src = u; else img.remove(); continue; }
+      if (images) { if (remote) img.src = pictureUrl(remote) || ''; img.referrerPolicy = 'no-referrer'; continue; }
+      if (src && !remote) continue; // it came with the message
+      if (['width', 'height'].some((k) => /^[012]$/.test(img.getAttribute(k) || ''))) { img.remove(); continue; } // only there to report back
+      const ph = document.createElement('span'); ph.className = 'ph'; ph.textContent = img.alt || 'Picture not loaded'; img.replaceWith(ph);
+    }
+    for (const a of body.querySelectorAll('a[href]')) if (!/^\s*#/.test(a.getAttribute('href'))) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); }
+    for (const q of body.querySelectorAll('[data-quote]')) {
+      if (q.closest('details')) continue;
+      const d = document.createElement('details'), s = document.createElement('summary');
+      s.textContent = 'Show earlier text'; d.append(s); q.replaceWith(d); d.append(q);
+    }
+    highlight(body, terms);
+    box.append(body);
+  };
   useLayoutEffect(() => {
     const host = ref.current;
     const root = host.shadowRoot || host.attachShadow({ mode: 'open' });
     const style = document.createElement('style'), box = document.createElement('div');
     style.textContent = BASE;
     box.className = `m${designed ? ' designed' : ''}`;
-    box.append(clean(source, { designed }));
-    for (const img of box.querySelectorAll('img')) {
-      const src = img.getAttribute('src') || '', remote = img.dataset.remote;
-      if (src.startsWith('cid:')) { const u = pictureUrl(src.slice(4)); if (u) img.src = u; else img.remove(); continue; }
-      if (!remote && !/^https?:/i.test(src)) continue;
-      if (images) { if (remote) img.src = pictureUrl(remote) || ''; img.referrerPolicy = 'no-referrer'; continue; }
-      const ph = document.createElement('span'); ph.className = 'ph'; ph.textContent = img.alt || 'Picture not loaded'; img.replaceWith(ph);
-    }
-    for (const a of box.querySelectorAll('a[href]')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
-    for (const q of box.querySelectorAll('[data-quote]')) {
-      if (q.closest('details')) continue;
-      const d = document.createElement('details'), s = document.createElement('summary');
-      s.textContent = 'Show earlier text'; d.append(s); q.replaceWith(d); d.append(q);
-    }
-    highlight(box, terms);
+    try { fill(box); } catch { box.textContent = plain(source); } // whatever is wrong with one message, its words stay readable
     root.replaceChildren(style, box);
-    root.onclick = (e) => {
-      const a = e.target.closest?.('a[href]');
-      if (a && /^mailto:/i.test(a.getAttribute('href'))) { e.preventDefault(); mailto.current?.(decodeURIComponent(a.getAttribute('href').slice(7).split('?')[0])); }
-    };
+    // Links in a message: write to an address here, jump within the message, and everything else opens outside.
+    box.addEventListener('click', (e) => {
+      const a = e.target.closest?.('a[href]'), href = a?.getAttribute('href').trim() || '';
+      if (/^mailto:/i.test(href)) { e.preventDefault(); mailto.current?.(readMailto(href)); }
+      if (href[0] === '#') { e.preventDefault(); const id = CSS.escape(href.slice(1)); if (id) box.querySelector(`[id="${id}"], [name="${id}"]`)?.scrollIntoView({ block: 'start' }); }
+    });
   }, [source, designed, images, terms.join('|')]);
   return html`<div class=${designed ? 'sheet designed' : 'sheet'}><div ref=${ref}></div></div>`;
 }

@@ -57,11 +57,26 @@ App passwords work today. For a sign-in button, Yahoo must [approve you first](h
 
 ## 4. Windows: signing
 
-Without a code signing certificate, Windows shows "Windows protected your PC" when someone opens the installer. They can go on with *More info*, *Run anyway*.
-To avoid it, sign the installer with a certificate from a recognised authority or Azure Artifact Signing, or offer the app through the Microsoft Store.
+Without a signature Windows shows "Windows protected your PC" when someone opens the installer. They can go on with *More info*, *Run anyway*. Some company computers and Windows 11 with Smart App Control refuse unsigned programs altogether.
 
-Build: `npm run package:windows` (on Linux with Wine 11, or on Windows with `npx electron-builder --win --x64 --config desktop/builder.json` after `npm run build`).
+| Way | Cost | Note |
+| --- | --- | --- |
+| [Microsoft Store](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options) | free account | No warning at all. The Store package has to be built on a Windows computer |
+| [Azure Artifact Signing](https://azure.microsoft.com/en-us/pricing/details/artifact-signing/) | about 10 US dollars a month | Private persons only in the US and Canada, businesses in more countries |
+| Certificate from an authority | about 150 to 300 US dollars a year | The key comes on a token |
 
-## 5. Android: signing and Google Play
+Even signed, the warning fades only after many people have installed the app, except in the Store. The expensive EV certificates no longer skip it.
 
-See `ANDROID-BUILD.md`. Keep the signing key safe and backed up: phones accept updates only from the same key.
+Build: `npm run package:windows` (on Linux with Wine 11), or on Windows `npm run build` and then `npx electron-builder --win --x64 --config desktop/builder.json`.
+There is no automatic update yet: it needs a place on the web to fetch new versions from.
+
+## 5. Android: signing, Google Play, or handing out the file
+
+Keep the signing key and its password safe and backed up. Phones accept updates only from the same key. See `ANDROID-BUILD.md`.
+
+- **Google Play**: an account costs [25 US dollars once](https://support.google.com/googleplay/android-developer/answer/6112435) and needs an identity check. New personal accounts must first run a test with [at least 12 people for 14 days](https://support.google.com/googleplay/android-developer/answer/14151465). A privacy policy on the web and the Data safety form are required.
+- **Handing out the APK yourself**: works today after the person allows it. Google is bringing in [developer verification](https://developer.android.com/developer-verification) country by country, worldwide in 2027. A free account for up to 50 devices is enough for a small group.
+
+## Before the first release
+
+The names `app.aerogram.mail` (Android package and Windows app id) cannot be changed later without people having to install the app anew. Decide on them now.

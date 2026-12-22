@@ -19,13 +19,13 @@ Kotlin answers in any order, but what it posts about one socket or transfer keep
 
 | name | args | result |
 | --- | --- | --- |
-| `hello` | | `{ version, services, online, background, today }`; the engine asks this first |
-| `db` | `statements` `[{ sql, params }]` | `[{ rows, changes, lastId }]`, one transaction. Bytes are `{ "$b": "base64" }` both ways |
+| `hello` | | `{ version, services, online, background, today }`; the engine asks this first. With `background: true` it makes no lasting connections and waits for `run`; with `false` it starts as if the interface were there |
+| `db` | `statements` `[{ sql, params }]` | `[{ rows, changes, lastId }]`, one transaction. Bytes are `{ "$b": "base64" }` both ways. Codes a person can act on: `quota` (no space left), `broken` (damaged file) |
 | `connect` | `{ host, port, tls, servername }` | `{ socket: n }` once connected (and the TLS handshake is done when `tls`) |
 | `start-tls` | `n, servername` | after the handshake |
 | `end`, `destroy` | `n` | `end` closes our side after everything written before it, reading goes on; `destroy` closes at once. No answer |
 | `pause`, `resume` | `n` | stop and go on reading from the socket |
-| `http` | `{ url, method, headers, body, timeout, redirect }`, `body` text or `{ "$b" }` | `{ status, headers, body: { "$b" } }` |
+| `http` | `{ url, method, headers, body, timeout, redirect }`, `body` text or `{ "$b" }` | `{ status, headers, body: { "$b" } }`. The engine asks with `redirect: "manual"` and follows itself; any method, also `PROPFIND`, `REPORT`, `MKCALENDAR` |
 | `secret-get`, `secret-set`, `secret-remove` | `key[, value]` | |
 | `file-read` `file-write` `file-remove` | `id[, { "$b" }]` | larger files use binary frames, see below |
 | `file-pick`, `file-save`, `file-open`, `file-share` | as `host.files` | only while the app is visible, else `unsupported` |
@@ -34,15 +34,15 @@ Kotlin answers in any order, but what it posts about one socket or transfer keep
 | `redirect-for` | `provider` | |
 | `google-token` | `{ email, scopes, ask, refused }` | `{ accessToken, email, expires }`; `refused` is a token Google did not accept, it is forgotten first. Without `email` and with `ask` the phone shows its account chooser |
 | `resolve` | `name, type` | records in the form of Node's `dns.resolve` |
-| `notify`, `dismiss`, `badge`, `browse`, `log` | as in the host interface | no answer |
+| `notify`, `dismiss`, `badge`, `browse`, `log` | as in the host interface; a `notify` with `account` and `message` is new mail of this account, unless its id begins with `send-` (a problem with sending) | no answer |
 | `alarm` | `at` (ms) or `null` | wake the engine at this time, for scheduled mail, snoozes and reminders |
 | `ui` | `text, page` | hand this message to the interface; `page` is the number from `ui-open`, Kotlin drops a message for an earlier page (its request numbers start again from 1) |
-| `done` | | background run finished, the WebView may go |
+| `done` | | nothing is left to do: once after `run` (also when two came close together, and when something failed) and once after `stop` |
 
 ## Kotlin to engine
 
 `{ "event": name, "data": … }`:
-`ui` (text from the interface), `ui-open` (`{ page: n }`, n grows with each page load, sent before the first `ui` of that page), `ui-closed`, `online`, `offline`, `resume`, `run` (`{ background: true, reason: 'mail' | 'alarm' | 'notification' }`), `stop` (the run must end now: the engine closes its connections and sends `done`; Kotlin waits at most 5 seconds), `notification` (`{ message, account, action, text, key }`; `text` is what was typed for `reply`; it can come twice after a crash with the same `key`, so the engine remembers the keys it has done and never sends a reply twice),
+`ui` (text from the interface), `ui-open` (`{ page: n }`, n grows with each page load, sent before the first `ui` of that page), `ui-closed` (the page is gone, not only out of sight), `online`, `offline`, `resume`, `run` (`{ background: true, reason: 'mail' | 'alarm' | 'notification' }`), `stop` (the run must end now: the engine closes its connections and sends `done`; Kotlin waits at most 5 seconds), `notification` (`{ message, account, action, text, key }`; `text` is what was typed for `reply`; it can come twice after a crash with the same `key`, so the engine remembers the keys it has done and never sends a reply twice; with the app closed Kotlin sends `run` after it),
 `signed-in` (`{ url }`: the browser came back after Android had stopped the app, so nobody is waiting for the answer to `sign-in` any more; what the engine needs to go on must be in its secrets before it calls `sign-in`),
 `open` (`{ message }`), `compose` (`{ to, cc, bcc, subject, body, files: [{ id, name, type, size }] }`), `socket-end` (`{ socket }`), `socket-error` (`{ socket, code, message }`), `sent` (`{ socket, bytes }`, see binary frames), `file-done` (`{ transfer, error? }`).
 
@@ -77,6 +77,14 @@ STARTTLS: the thread that reads the plain socket must have stopped before the ha
 - When the engine page dies by itself, Kotlin loads a new one and then loads the interface again (a new `ui-open`).
 - Kotlin reads (never writes) `accounts` (`id`, `json`) and `messages` (`folder`, `unread`, `date`, `json`, `deleted`) for the widget, the names of the notification channels and to skip a background run without accounts.
 
+## When the background page does not start
+
+Android does not document that a WebView works from WorkManager without an activity. It is the normal way here, but new mail must not depend on it alone:
+
+- If the engine has not sent `hello` 25 seconds after its page was loaded in a background run, or its renderer dies twice, Kotlin gives up on the page for this run and remembers it in its log.
+- It then asks each mailbox itself, without the engine and without the database being written: one connection, `STATUS INBOX (UIDNEXT UNSEEN)` for accounts with a stored password. When there is something newer than the last time it says only "New mail in <account>", which opens the app. Accounts that sign in with a token are left out, because only the engine may renew tokens.
+- After three such runs in a row the interface is told once (`get()` answers `background: 'blocked'`), so the person knows that mail arrives when the app is opened.
+
 ## The interface and its shell
 
 Kotlin puts this object into the interface before its own scripts run. `js/backend.js` finds `post` and `listen` there, as on Windows; `AerogramLink` is what it uses underneath.
@@ -86,13 +94,14 @@ A second message object, `AerogramShell`, carries the rest. It never touches mai
 window.aerogram = {
   platform: 'android', post(text), listen(fn),
   shell: {
-    look(look),                // 'dark' | 'light' | 'system': the system bars and the start screen follow
+    look(look),                // 'dark' | 'light' | 'system': what Android is told about the app's look
     get(), set(patch),         // -> { version, webview, notifications: 'on' | 'off' | 'ask', background: 'free' | 'saving' | 'blocked' }; set({ look })
     print(html, title),        // as on Windows
     onBack(fn),                // Back was pressed: fn() closes the top layer, the reading pane or the drawer and returns true, or false when nothing is open (may be a promise)
     canGoBack(yes),            // optional: after canGoBack(false) Android leaves the app with its own animation and does not ask; canGoBack(true) when something opens
-    on(event, fn),             // 'insets' { top, right, bottom, left } in CSS pixels | 'search' (app shortcut) | 'leaving' (save the letter being written now)
+    on(event, fn),             // 'insets' { top, right, bottom, left } in CSS pixels | 'search' (app shortcut) | 'leaving' (save the letter being written now) | 'settings' (back in the app: ask get() again)
     behindBars(),              // the page draws behind the system bars and keeps the distances of 'insets'; until then Android keeps the page clear of them
+    bars(top, bottom),         // what lies behind the bars now, 'night' (the start) or 'day': a full-screen white sheet in the light look needs dark icons. Only after behindBars()
     keep(text), kept(),        // up to 100 KB that survive when Android stops the app in the background: what was open, which draft. kept() -> text or null
     askNotifications(),        // -> 'on' | 'off'
     openPage(name),            // system pages: 'notifications' | 'battery' | 'app' | 'links'

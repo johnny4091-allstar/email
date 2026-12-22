@@ -3,9 +3,8 @@ import { html, cx, Icon, IconBtn, Btn, Avatar, Side, Empty, Field, Select, Switc
 import { useApp, setUI, transact, uid, byId, state, ui } from '../store.js';
 import { openCompose, revealMessage } from '../actions.js';
 import { plain } from '../search.js';
-import { startOfDay, dayDiff, fmtStamp, fmtTime, fmtDate } from '../lib/dates.js';
-import { openEventEditor } from './calendar.js';
-import { nextDate } from './todo.js';
+import { startOfDay, addDays, dayDiff, fmtStamp, fmtTime, fmtDate } from '../lib/dates.js';
+import { openEventEditor, occurrences } from './calendar.js';
 
 const SOON = 60; // days ahead for "Birthdays soon"
 const low = (s) => String(s || '').trim().toLowerCase();
@@ -49,20 +48,18 @@ function recentMail(emails, max = 6) {
   }
   return [...rows.values()].sort((a, b) => b.date - a.date).slice(0, max);
 }
-/** Coming events they are invited to or organise, with the next date of repeating ones. */
+/** Coming events they are invited to or organise, with the next date of repeating ones. Deleted repeats do not count. */
 function upcoming(emails, max = 6) {
-  const set = new Set(emails.map(low)), now = Date.now();
-  return state.events.filter((e) => [e.organizer, ...(e.guests || [])].some((p) => p && set.has(low(p.email)))).map((e) => {
-    const length = e.end - e.start;
-    if (e.end >= now) return { e, start: e.start };
-    const start = e.repeat && nextDate(e.start, e.repeat, now - length);
-    return start && { e, start };
-  }).filter(Boolean).sort((a, b) => a.start - b.start).slice(0, max);
+  const set = new Set(emails.map(low)), now = Date.now(), next = new Map();
+  const theirs = state.events.filter((e) => [e.organizer, ...(e.guests || [])].some((p) => p && set.has(low(p.email))));
+  for (const o of occurrences(now, addDays(now, 400), { hidden: true, events: theirs.filter((e) => e.repeat) })) if (!next.has(o.e.id)) next.set(o.e.id, o.start);
+  return theirs.map((e) => ({ e, start: e.repeat ? next.get(e.id) : e.end >= now ? e.start : undefined })).filter((x) => x.start !== undefined).sort((a, b) => a.start - b.start).slice(0, max);
 }
 
 // --- going elsewhere and changing things --------------------------------------------------------
 const go = (view, patch) => { if (location.hash.slice(1) !== view) location.hash = view; setUI({ view, drawer: false, ...patch }); };
-const findMail = (email) => go('mail', { query: `from:${email}`, loc: { account: 'all', folder: 'inbox' }, filter: 'all', thread: null, picked: [], reading: false });
+/** Mail from or to any of these addresses, as listed on the contact's page. */
+const findMail = (...emails) => go('mail', { query: emails.flatMap((x) => [`from:${x}`, `to:${x}`]).join(' OR '), loc: { account: 'all', folder: 'inbox' }, filter: 'all', thread: null, picked: [], reading: false });
 const write = (people) => { const to = people.filter((p) => p.email); if (to.length) openCompose({ to }); else toast('No email address saved'); };
 const newEvent = (people) => openEventEditor({ guests: people.filter((p) => p.email).map((p) => ({ name: p.name || p.email, email: p.email, status: 'waiting' })) });
 const showContact = (id) => go('people', { contactId: id });
@@ -99,7 +96,7 @@ function ContactCard({ person, close }) {
     <div class="acts">
       <button type="button" data-autofocus onClick=${then(() => write([who]))}><${Icon} n="mail-plus" size=${20} />Message</button>
       <button type="button" onClick=${then(() => newEvent([who]))}><${Icon} n="calendar-plus" size=${20} />Event</button>
-      <button type="button" onClick=${then(() => findMail(person.email))}><${Icon} n="search" size=${20} />Find mail</button>
+      <button type="button" onClick=${then(() => findMail(...(c ? emailsOf(c).map((e) => e.value) : [person.email])))}><${Icon} n="search" size=${20} />Find mail</button>
     </div>
     ${!mine && html`<div class="more">
       ${c ? html`<button type="button" class="mi" onClick=${then(() => showContact(c.id))}><${Icon} n="contact" size=${16} /><span>Open in contacts</span></button>`
@@ -109,20 +106,34 @@ function ContactCard({ person, close }) {
 }
 
 // --- editor -------------------------------------------------------------------------------------
+/**
+ * A dialog with a form that keeps its text: when it closes without saving, a toast opens it again as it was.
+ * The form gets a `box`, puts what is typed into it with keep() on every draw, and sets box.saved when it saves.
+ */
+function openForm(draw, lost, options, box = {}) {
+  return openDialog((close) => draw(box, close), { cls: 'people-form', ...options, onClose: () => {
+    if (!box.saved && JSON.stringify(box.draft) !== box.first) toast(lost, { action: 'Keep editing', onAction: () => { openForm(draw, lost, options, { draft: box.draft, first: box.first }); } });
+  } });
+}
+const keep = (box, draft) => { box.first ??= JSON.stringify(draft); box.draft = draft; };
+const isSaved = (c) => !!(c.id && byId('contacts', c.id));
+
 /** Dialog to add or change a contact. Pass a saved contact, or anything known about a new one such as { name, email }. */
 export function openContactEditor(contactOrPartial = {}) {
-  const known = !!(contactOrPartial.id && byId('contacts', contactOrPartial.id));
-  return openDialog((close) => html`<${ContactForm} from=${contactOrPartial} known=${known} close=${close} />`, { label: known ? 'Edit contact' : 'New contact', width: 580, cls: 'people-form' });
+  const known = isSaved(contactOrPartial);
+  return openForm((box, close) => html`<${ContactForm} from=${contactOrPartial} box=${box} close=${close} />`, known ? 'Changes not saved' : 'Contact not saved', { label: known ? 'Edit contact' : 'New contact', width: 580 });
 }
 const LABELS = { emails: ['Work', 'Home', 'Other'], phones: ['Mobile', 'Work', 'Home', 'Other'] };
 const DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-function ContactForm({ from, known, close }) {
+function ContactForm({ from, box, close }) {
   const [f, setF] = useState(() => {
+    if (box.draft) return box.draft.f;
     const b = /^(\d{4}-)?(\d\d)-(\d\d)$/.exec(from.birthday || ''), row = (x) => ({ key: uid('w'), ...x });
     const emails = emailsOf(from).map(row), phones = phonesOf(from).map(row);
     return { name: from.name || '', title: from.title || '', company: from.company || '', emails: emails.length ? emails : [row({ label: 'Work', value: '' })], phones: phones.length ? phones : [row({ label: 'Mobile', value: '' })], year: b?.[1] || '', month: b?.[2] || '', day: b?.[3] || '', address: from.address || '', notes: from.notes || '', favourite: !!from.favourite, groups: from.groups || [] };
   });
-  const [errors, setErrors] = useState({}), [group, setGroup] = useState(''), ref = useRef(), focusRow = useRef(null);
+  const [errors, setErrors] = useState({}), [group, setGroup] = useState(box.draft?.group || ''), ref = useRef(), focusRow = useRef(null), known = isSaved(from);
+  keep(box, { f, group });
   const set = (p) => setF((x) => ({ ...x, ...p }));
   const bind = (k) => ({ value: f[k], onInput: (e) => set({ [k]: e.target.value }) });
   useEffect(() => { if (focusRow.current) { document.getElementById(focusRow.current)?.focus(); focusRow.current = null; } });
@@ -139,8 +150,9 @@ function ContactForm({ from, known, close }) {
     if (first) return ref.current.querySelector(first === 'name' ? '#pc-name' : `#${first}`)?.focus();
     const typed = group.trim(), groups = typed ? [...new Set([...f.groups, allGroups.find((x) => low(x) === low(typed)) || typed])] : f.groups;
     const data = { name: name || emails[0].value.split('@')[0], title: f.title.trim(), company: f.company.trim(), email: emails[0]?.value || '', emails, phones, birthday: f.month && f.day ? `${f.year}${f.month}-${f.day}` : '', address: f.address.trim(), notes: f.notes.trim(), favourite: f.favourite, groups };
-    if (known) transact('Contact saved', (t) => t.set('contacts', from.id, data));
-    else {
+    box.saved = true;
+    if (isSaved(from)) transact('Contact saved', (t) => t.set('contacts', from.id, data));
+    else { // new, or deleted elsewhere in the meantime
       const id = uid('p');
       transact(`${data.name} added to contacts`, (t) => t.add('contacts', { id, ...data }));
       if (ui.view === 'people') setUI({ contactId: id });
@@ -185,9 +197,10 @@ function ContactForm({ from, known, close }) {
 }
 
 // --- groups -------------------------------------------------------------------------------------
-const openGroupEditor = (name, members, onSaved) => openDialog((close) => html`<${GroupForm} name=${name} members=${members} onSaved=${onSaved} close=${close} />`, { label: name ? 'Edit group' : 'New group', width: 440, cls: 'people-form' });
-function GroupForm({ name, members, onSaved, close }) {
-  const [text, setText] = useState(name || ''), [ids, setIds] = useState(members), [q, setQ] = useState(''), [error, setError] = useState('');
+const openGroupEditor = (name, members, onSaved) => openForm((box, close) => html`<${GroupForm} name=${name} members=${members} onSaved=${onSaved} box=${box} close=${close} />`, name ? 'Changes not saved' : 'Group not saved', { label: name ? 'Edit group' : 'New group', width: 440 });
+function GroupForm({ name, members, onSaved, box, close }) {
+  const [text, setText] = useState(box.draft?.text ?? (name || '')), [ids, setIds] = useState(box.draft?.ids || members), [q, setQ] = useState(''), [error, setError] = useState('');
+  keep(box, { text, ids: [...ids].sort() });
   const shown = [...state.contacts].sort(byName).filter((c) => low(nameOf(c)).includes(low(q)));
   const save = (e) => {
     e.preventDefault();
@@ -195,6 +208,7 @@ function GroupForm({ name, members, onSaved, close }) {
     if (!next) return setError('Give the group a name');
     if (low(next) !== low(name) && groupNames().some((g) => low(g) === low(next))) return setError('There is already a group with this name');
     if (!ids.length) return setError('Choose at least one person');
+    box.saved = true;
     transact(name ? 'Group saved' : `Group "${next}" created`, (t) => state.contacts.forEach((c) => {
       const old = c.groups || [], rest = old.filter((g) => g !== name && g !== next), groups = ids.includes(c.id) ? [...rest, next] : rest;
       if (groups.length !== old.length || groups.some((g) => !old.includes(g))) t.set('contacts', c.id, { groups });
@@ -233,7 +247,7 @@ function Detail({ c, onBack, onGroup, next }) {
       <div class="acts">
         <${Btn} kind="send" icon="mail-plus" disabled=${!all.length} onClick=${() => write([who])}>New message<//>
         <${Btn} icon="calendar-plus" disabled=${!all.length} onClick=${() => newEvent([who])}>New event<//>
-        <${Btn} icon="search" disabled=${!all.length} onClick=${() => findMail(who.email)}>Find mail<//>
+        <${Btn} icon="search" disabled=${!all.length} onClick=${() => findMail(...all)}>Find mail<//>
       </div>
       ${blocked && html`<p class="blocked"><${Icon} n="ban" size=${16} /><span>Blocked. Mail from this person goes to Junk.</span><button type="button" class="lk" onClick=${() => setBlocked(all, false, nameOf(c))}>Unblock</button></p>`}
       <dl>
@@ -250,9 +264,9 @@ function Detail({ c, onBack, onGroup, next }) {
           <i class="dot" style=${{ background: byId('calendars', e.calendar)?.color }}></i><span class="a clip">${e.title}</span><span class="b clip">${e.location || ''}</span><span class="d num">${dayDiff(start) === 0 ? 'Today' : dayDiff(start) === 1 ? 'Tomorrow' : fmtDate(start)}${e.allDay ? '' : `, ${fmtTime(start)}`}</span></button></li>`)}</ul>`
           : html`<p class="nil">No events with ${nameOf(c).split(' ')[0]}.</p>`}
       </section>
-      <section><h2>Recent mail${mail.length > 0 && html`<button type="button" class="lk" onClick=${() => findMail(who.email)}>Show all</button>`}</h2>
+      <section><h2>Recent mail${mail.length > 0 && html`<button type="button" class="lk" onClick=${() => findMail(...all)}>Show all</button>`}</h2>
         ${mail.length ? html`<ul class="lines">${mail.map((m) => html`<li key=${m.id}><button type="button" class=${m.unread ? 'unread' : ''} onClick=${() => revealMessage(m.id)}>
-          <${Icon} n=${isMine(m.from.email) ? 'reply' : m.unread ? 'mail' : 'mail-open'} size=${16} /><span class="a clip">${m.subject || '(no subject)'}</span><span class="b clip">${isMine(m.from.email) ? 'You: ' : ''}${plain(m.html).slice(0, 120)}</span><span class="d num">${fmtStamp(m.date)}</span></button></li>`)}</ul>`
+          <${Icon} n=${isMine(m.from.email) ? 'reply' : m.unread ? 'mail' : 'mail-open'} size=${16} /><span class="a clip">${m.subject || '(no subject)'}</span><span class="b clip">${isMine(m.from.email) ? 'You: ' : ''}${(plain(m.html) || m.preview || '').slice(0, 120)}</span><span class="d num">${fmtStamp(m.date)}</span></button></li>`)}</ul>`
           : html`<p class="nil">No mail with ${nameOf(c).split(' ')[0]} yet.</p>`}
       </section>
     </div>

@@ -1,7 +1,7 @@
 // Boot, the shell around every view, and keyboard shortcuts.
 import { html, render } from '../vendor/preact-htm.js';
 import { boot, reset, state, ui, setUI, useApp, setToaster, exportState, flush, undo } from './store.js';
-import { Icon, IconBtn, Avatar, Layers, toast, openMenu, layersOpen, useEffect, useRef } from './lib/ui.js';
+import { Icon, IconBtn, Avatar, Layers, toast, openMenu, confirmDialog, layersOpen, useEffect, useRef } from './lib/ui.js';
 import { sampleState, sampleArrivals } from './data/sample.js';
 import { startSky } from './lib/sky.js';
 import * as act from './actions.js';
@@ -23,6 +23,10 @@ const VIEWS = [
 ];
 export const showView = (id) => setUI({ view: id, drawer: false });
 
+async function startAgain() {
+  const ok = await confirmDialog({ title: 'Start again with sample mail?', text: 'Your messages, drafts, accounts, rules and settings in this browser are replaced with the sample. This cannot be undone.', ok: 'Start again', danger: true });
+  if (ok) { reset(sampleState); toast('Sample mail restored'); }
+}
 function accountMenu(e) {
   openMenu(e, [
     { heading: 'Accounts' },
@@ -31,7 +35,7 @@ function accountMenu(e) {
     { label: 'Add account', icon: 'plus', onClick: () => openAddAccount() },
     { label: 'Manage accounts', icon: 'settings-2', onClick: () => openSettings('accounts') },
     '-',
-    { label: 'Start again with sample mail', icon: 'history', onClick: () => { reset(sampleState); toast('Sample mail restored'); } },
+    { label: 'Start again with sample mail', icon: 'history', onClick: startAgain },
   ], { label: 'Accounts', alignEnd: true });
 }
 
@@ -80,16 +84,27 @@ function App() {
 {
   const names = VIEWS.map((v) => v.id);
   const route = () => { const h = location.hash.slice(1); if (names.includes(h) && h !== ui.view) setUI({ view: h }); };
-  const start = (carried) => {
-    boot(sampleState, carried);
-    setToaster(toast);
-    act.setArrivals(sampleArrivals);
-    route();
+  const draw = () => {
     // Open the first conversation so a wide window starts with something to read.
     if (!matchMedia('(max-width: 639px)').matches && state.settings.readingPane !== 'off') { const first = conversations(state, ui)[0]; if (first) { act.openThread(first.id); setUI({ view: names.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'mail' }); } }
     const root = document.getElementById('app');
     root.textContent = '';
     render(html`<${App} />`, root);
+  };
+  const start = (carried) => {
+    boot(sampleState, carried);
+    setToaster(toast);
+    act.setArrivals(sampleArrivals);
+    route();
+    try { draw(); } catch (error) {
+      // Data that cannot be drawn would leave an empty page on every visit, so begin again.
+      console.error(error);
+      reset(sampleState);
+      const old = document.getElementById('app');
+      old.replaceWith(old.cloneNode(false));
+      draw();
+      toast('The saved copy could not be read, so this is the sample mail again', { icon: 'triangle-alert', ms: 12000 });
+    }
     addEventListener('hashchange', route);
     addEventListener('keydown', (e) => { if (!layersOpen()) keyAction(e, { showView, openSettings, undo: () => { const l = undo(); toast(l ? `Undone: ${l}` : 'Nothing to undo', { ms: 2500 }); } }); });
     addEventListener('pagehide', flush);

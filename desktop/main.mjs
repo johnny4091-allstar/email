@@ -192,7 +192,7 @@ ipcMain.handle('shell-settings', async (e, patch) => {
   if (!trusted(e)) return null;
   if (typeof patch?.tray === 'boolean') settings.tray = patch.tray;
   if (typeof patch?.startWithWindows === 'boolean') { settings.startWithWindows = patch.startWithWindows; if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: patch.startWithWindows, args: ['--hidden'] }); }
-  if (patch?.defaultMail) { if (WINDOWS) shell.openExternal('ms-settings:defaultapps'); }
+  if (patch?.defaultMail) { if (WINDOWS) shell.openExternal(`ms-settings:defaultapps?registeredApp${/\\program files/i.test(process.execPath) ? 'Machine' : 'User'}=Aerogram`); }
   saveSettings();
   return { tray: settings.tray, startWithWindows: settings.startWithWindows, defaultMail: await isDefaultMail(), version: app.getVersion() };
 });

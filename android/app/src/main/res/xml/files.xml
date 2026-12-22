@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What another app may get to see, one file at a time and only when we hand it over: copies, never the originals. -->
+<paths><cache-path name="shown" path="shown/" /><cache-path name="camera" path="camera/" /></paths>

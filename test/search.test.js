@@ -152,3 +152,10 @@ test('an operator with nothing after it yet does not hide every result', () => {
 test('a space after the operator still names its value', () => {
   assert.deepEqual(find('from: priya'), ['elevations']);
 });
+
+test('words are found in the preview while the text of a message has not come', () => {
+  const m = { ...mail[0], id: 'later', html: undefined, preview: 'The roof slates are here' };
+  assert.ok(matches(m, 'slates', ctx));
+  assert.ok(!matches(m, 'schedule', ctx));
+  assert.ok(!matches({ ...m, preview: undefined }, 'slates', ctx));
+});

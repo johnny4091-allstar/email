@@ -78,6 +78,9 @@
 .lh { display: flex; align-items: center; gap: 4px; min-height: 48px; padding: 4px 6px 4px 16px; flex: none; }
 .lh h1 { font-size: 18px; }
 .lh h1 + small { margin-left: 4px; }
+.lh h1:has(+ .where) { flex: none; }
+.lh .where { flex: 0 1 auto; min-width: 0; padding: 0 6px; }
+.lh .where > span { display: flex; align-items: center; gap: 3px; min-width: 0; }
 .lh > .ib:first-child { margin-left: -10px; }
 .tabs { display: flex; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; flex: none; }
 .tabs button { flex: none; display: flex; align-items: center; gap: 6px; min-height: calc(var(--row) + 2px); color: var(--mute); font-weight: 550; white-space: nowrap; border-bottom: 3px solid transparent; }
@@ -173,6 +176,8 @@
 .ban > .ico { color: var(--mute); }
 .ban.bad { background: color-mix(in srgb, var(--red) 13%, var(--paper)); padding-block: 12px; }
 .ban.bad .ico { color: var(--red); }
+.wait { color: var(--mute); }
+.wait p + p { margin-top: 10px; font-size: 13px; }
 .unsub { margin: -4px 0 12px; color: var(--mute); font-size: 13px; }
 .files { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 0; padding: 0; }
 .files button { display: flex; align-items: center; gap: 10px; width: 232px; max-width: 100%; height: 58px; padding: 0 12px 0 0; border: 1px solid var(--line-2); border-radius: 9px; overflow: hidden; }
@@ -191,5 +196,15 @@
   .files li { flex: 1 1 100%; }
   .answer .btn { flex: 1; }
   .msg .from .person small { display: block; }
+}
+/* Fingers need room: the whole picture ticks a row, and small buttons answer a little around themselves. */
+@media (pointer: coarse) {
+  .row .face { z-index: 2; }
+  .row .face::after { content: ""; position: absolute; inset: -6px; }
+  .fh .ib, .acch .ib, .msg .when .ib { width: 40px; height: 40px; }
+  .acch .tw { width: 32px; height: 40px; }
+  .fnote button, .sh .lk, .msg .tos, .unsub button { position: relative; }
+  .fnote button::after, .sh .lk::after, .unsub button::after { content: ""; position: absolute; inset: -10px -6px; }
+  .msg .tos::after { content: ""; position: absolute; inset: -6px -6px -14px; }
 }
 }

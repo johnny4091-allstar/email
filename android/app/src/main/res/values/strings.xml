@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Aerogram</string>
+    <string name="new_message">New message</string>
+    <string name="write">New message</string>
+    <string name="search">Search</string>
+    <string name="search_long">Search mail</string>
+    <string name="add_files">Add files</string>
+    <string name="no_app">There is no app on this phone for this.</string>
+    <string name="no_subject">(no subject)</string>
+    <string name="channel_group">New mail</string>
+    <string name="channel_reminders">Reminders</string>
+    <string name="channel_trouble">Account problems</string>
+    <string name="channel_checking">Checking for mail</string>
+    <string name="checking">Checking for mail</string>
+    <string name="reply_lost">Your answer was not sent. Tap to open the message.</string>
+    <string name="limits_title">New mail may come late</string>
+    <string name="limits_text">This phone stops Aerogram in the background to save battery. You would see new mail, reminders and scheduled messages only when you open the app.\n\nTo change this, open the settings of Aerogram, tap Battery (some phones say App battery usage) and choose Optimized or Unrestricted. On some phones you also have to allow Autostart there.</string>
+    <string name="limits_open">Open settings</string>
+    <string name="not_now">Not now</string>
+    <string name="update_webview">Update</string>
+    <string name="close">Close</string>
+    <string name="widget_name">Inbox</string>
+    <string name="widget_text">Unread count and the newest messages</string>
+    <string name="widget_none">No unread mail</string>
+    <string name="widget_empty">Your inbox is empty</string>
+    <plurals name="widget_unread"><item quantity="one">%d unread</item><item quantity="other">%d unread</item></plurals>
+    <plurals name="files_lost"><item quantity="one">One file could not be added.</item><item quantity="other">%d files could not be added.</item></plurals>
+</resources>

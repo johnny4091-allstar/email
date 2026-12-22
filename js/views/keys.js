@@ -62,7 +62,7 @@ function backOut() {
   const id = ui.thread;
   if (covered()) { setUI({ reading: false }); later(() => focusRow(id)); }
   else if (ui.picked.length) setUI({ picked: [] });
-  else if (ui.query) setUI({ query: '' });
+  else if (ui.query) act.endSearch();
   else if (document.activeElement?.closest?.('.reader') && rowEl(id)) focusRow(id);
   else return false;
 }
@@ -98,6 +98,8 @@ const menuFor = (items, label) => ({ rows }) => {
   const r = rowEl(rows[0])?.getBoundingClientRect(), seen = r && r.bottom > 80 && r.top < innerHeight - 40;
   openMenu(seen ? { x: r.left + 56, y: r.bottom - 10 } : { x: innerWidth / 2 - 110, y: 110 }, items(rows), { label });
 };
+/** For mail that cannot be moved or snoozed: the action itself says why, instead of a menu that leads nowhere. */
+const unless = (can, why, run) => (ctx) => { if (ctx.rows.length && !can(ctx.rows).length) why(ctx.rows); else return run(ctx); };
 const go = (folder) => ({ showView }) => { act.goTo({ account: ui.loc.account, folder }); showView('mail'); };
 const view = (id) => ({ showView }) => showView(id);
 
@@ -116,7 +118,7 @@ function destinations(rowIds) {
 }
 async function moveToNew(rowIds, account) {
   const name = await promptDialog({ title: 'New folder', label: `Name of the new folder in ${account.label}`, ok: 'Create and move' });
-  if (name) { const id = act.addFolder(account.id, name); file(rowIds, (rows) => act.move(rows, id)); }
+  if (name) file(rowIds, (rows) => act.addFolder(account.id, name, undefined, rows)); // one step, so Undo takes back both
 }
 /** Menu items for "Move to". */
 export function moveMenuItems(rowIds) {
@@ -181,9 +183,9 @@ const COMMANDS = [
   { id: 'archive', group: 'Sort out', label: 'Archive', icon: 'archive', needs: true, words: 'done file', outlook: ['E', 'Backspace'], gmail: ['E'], run: ({ rows }) => (ui.loc.folder === 'archive' && !ui.query ? false : file(rows, act.archive)) },
   { id: 'delete', group: 'Sort out', label: 'Delete', icon: 'trash-2', needs: true, words: 'trash bin remove', outlook: ['Delete'], gmail: ['#', 'Delete'], run: ({ rows }) => file(rows, act.trash) },
   { id: 'junk', group: 'Sort out', label: 'Mark as junk', icon: 'octagon-alert', needs: true, words: 'spam report', outlook: [], gmail: ['!'], run: ({ rows }) => (ui.loc.folder === 'junk' && !ui.query ? false : file(rows, act.junk)) },
-  { id: 'move', group: 'Sort out', label: 'Move to folder', icon: 'folder-input', needs: true, words: 'file', outlook: ['V', 'Ctrl+Shift+V'], gmail: ['V'], run: menuFor(moveMenuItems, 'Move to') },
+  { id: 'move', group: 'Sort out', label: 'Move to folder', icon: 'folder-input', needs: true, words: 'file', outlook: ['V', 'Ctrl+Shift+V'], gmail: ['V'], run: unless(act.fileable, (rows) => act.move(rows, 'inbox'), menuFor(moveMenuItems, 'Move to')) },
   { id: 'category', group: 'Sort out', label: 'Category', icon: 'tag', needs: true, words: 'label tag colour', outlook: ['C'], gmail: ['L'], run: menuFor(categoryMenuItems, 'Categories') },
-  { id: 'snooze', group: 'Sort out', label: 'Snooze', icon: 'alarm-clock', needs: true, words: 'later remind', outlook: ['B'], gmail: ['B'], run: menuFor(snoozeMenuItems, 'Snooze') },
+  { id: 'snooze', group: 'Sort out', label: 'Snooze', icon: 'alarm-clock', needs: true, words: 'later remind', outlook: ['B'], gmail: ['B'], run: unless(act.snoozable, (rows) => act.snooze(rows, Date.now()), menuFor(snoozeMenuItems, 'Snooze')) },
   { id: 'undo', group: 'Sort out', label: 'Undo', icon: 'undo-2', all: true, words: 'take back revert', outlook: ['Ctrl+Z'], gmail: ['Z', 'Ctrl+Z'], run: ({ undo }) => { undo(); } },
 
   { id: 'read', group: 'Mark', label: 'Mark as read', icon: 'mail-open', needs: true, words: 'seen', outlook: ['Q', 'Ctrl+Q'], gmail: ['Shift+I'], run: ({ rows }) => { if (!rows.length) return false; act.markRead(rows, true); } },
@@ -295,7 +297,7 @@ function Shortcuts({ close }) {
   return html`<${DialogHead} title="Keyboard shortcuts" onClose=${close} />
     <div class="ktools"><span class="seek"><${Icon} n="search" size=${16} /><input type="search" data-autofocus=${matchMedia('(pointer: coarse)').matches ? undefined : ''} aria-label="Search shortcuts" placeholder="Search shortcuts" autocomplete="off" value=${q} onInput=${(e) => setQ(e.target.value)} /></span>
       <${Segmented} label="Shortcut set" value=${set} onChange=${(keys) => setSettings({ keys })} options=${[{ v: 'outlook', label: 'Outlook' }, { v: 'gmail', label: 'Gmail' }]} /></div>
-    <div class="dbody"><div class="kgroups">${groups.map((g) => html`<section key=${g.name}><h3>${g.name}</h3><dl>${g.list.map((c) => html`<div key=${c.id}><dt>${c.label}</dt><dd>${c[set].map((k, i) => html`${i > 0 && html`<i>or</i>`}<${Keys} key=${k} combo=${k} />`)}</dd></div>`)}</dl></section>`)}</div>
+    <div class="dbody" tabindex="0" role="region" aria-label="List of shortcuts"><div class="kgroups">${groups.map((g) => html`<section key=${g.name}><h3>${g.name}</h3><dl>${g.list.map((c) => html`<div key=${c.id}><dt>${c.label}</dt><dd>${c[set].map((k, i) => html`${i > 0 && html`<i>or</i>`}<${Keys} key=${k} combo=${k} />`)}</dd></div>`)}</dl></section>`)}</div>
       ${!groups.length && html`<p class="none">No shortcut matches "${q.trim()}".</p>`}
       ${!words.length && set === 'outlook' && html`<p class="kept">Browsers keep some keys to themselves, often ${CAPS.Ctrl || 'Ctrl'}+N and ${CAPS.Ctrl || 'Ctrl'}+1 to 4. The other key in the list does the same.</p>`}</div>`;
 }
@@ -324,12 +326,13 @@ const visit = (loc) => { act.goTo(loc); show('mail'); };
 function paletteItems(rows) {
   const out = [], set = activeSet(), add = (kind, item) => out.push({ kind, ...item });
   const ctx = { rows, showView: show, undo: undoWithToast };
-  const chosenRows = conversations(state, ui).filter((c) => rows.includes(c.id)), one = rows.length === 1 && lastOf(rows[0]);
+  const chosenRows = act.rowsFor(rows), one = rows.length === 1 && lastOf(rows[0]), files = act.fileable(rows).length > 0, naps = act.snoozable(rows).length > 0;
 
   for (const c of COMMANDS) {
     if (!c.icon || (c.needs && !rows.length) || (['reply', 'replyall', 'forward'].includes(c.id) && !one) || (c.id === 'undo' && !canUndo())) continue;
     if (c.id === 'read' && chosenRows.length && !chosenRows.some((x) => x.unread)) continue;
     if (c.id === 'unread' && chosenRows.some((x) => x.unread)) continue;
+    if ((['archive', 'junk', 'move'].includes(c.id) && !files) || (c.id === 'snooze' && !naps)) continue;
     if ((c.id === 'archive' && ui.loc.folder === 'archive' && !ui.query) || (c.id === 'junk' && ui.loc.folder === 'junk' && !ui.query)) continue;
     const label = c.id === 'flag' && chosenRows.some((x) => x.flagged) ? 'Remove flag' : c.label;
     add(c.needs ? 'mail' : c.group === 'Go to' ? 'go' : 'do', { id: c.id, label, icon: c.icon, words: c.words, combo: c[set][0], run: () => c.run(ctx) });
@@ -343,21 +346,21 @@ function paletteItems(rows) {
     const { roles, groups } = destinations(rows), inbox = roles.find((r) => r.id === 'inbox');
     const pinned = chosenRows.some((c) => c.pinned);
     add('mail2', { id: 'pin', label: pinned ? 'Unpin' : 'Pin to top', icon: pinned ? 'pin-off' : 'pin', run: () => act.togglePin(rows) });
-    if (inbox) add('move', { id: 'to-inbox', label: 'Move to Inbox', icon: 'inbox', words: 'folder back', run: inbox.run });
-    for (const g of groups) for (const f of g.folders) add('move', { id: `to-${f.id}`, label: `Move to ${f.path}`, hint: g.account.label, icon: 'folder-input', words: 'folder file', run: f.run });
+    if (inbox && files) add('move', { id: 'to-inbox', label: 'Move to Inbox', icon: 'inbox', words: 'folder back', run: inbox.run });
+    if (files) for (const g of groups) for (const f of g.folders) add('move', { id: `to-${f.id}`, label: `Move to ${f.path}`, hint: g.account.label, icon: 'folder-input', words: 'folder file', run: f.run });
     for (const c of state.categories) { const on = hasCategory(rows, c.id); add('move', { id: `cat-${c.id}`, label: `${on ? 'Remove' : 'Add'} category ${c.name}`, dot: c.color, words: 'label tag', run: () => act.toggleCategory(rows, c.id) }); }
-    for (const p of laterPresets()) add('mail2', { id: `zz-${p.id}`, label: `Snooze: ${p.label.toLowerCase()}`, hint: fmtWhen(p.at), icon: p.icon, words: 'later remind', run: () => file(rows, (r) => act.snooze(r, p.at)) });
-    add('mail2', { id: 'zz-pick', label: 'Snooze: pick date and time', icon: 'calendar-clock', words: 'later remind', run: () => pickSnooze(rows) });
+    if (naps) for (const p of laterPresets()) add('mail2', { id: `zz-${p.id}`, label: `Snooze: ${p.label.toLowerCase()}`, hint: fmtWhen(p.at), icon: p.icon, words: 'later remind', run: () => file(rows, (r) => act.snooze(r, p.at)) });
+    if (naps) add('mail2', { id: 'zz-pick', label: 'Snooze: pick date and time', icon: 'calendar-clock', words: 'later remind', run: () => pickSnooze(rows) });
     if (asleep(rows)) add('mail2', { id: 'zz-off', label: 'Unsnooze', icon: 'bell-off', words: 'wake', run: () => file(rows, (r) => act.snooze(r, null)) });
   }
   if (one) {
     const others = [one.from, ...(one.to || []), ...(one.cc || [])].filter((p) => !state.accounts.some((a) => a.email.toLowerCase() === p.email.toLowerCase())), title = one.subject.replace(/^((re|fwd?):\s*)+/i, '');
-    add('mail2', { id: 'as-event', label: 'Create event from this conversation', icon: 'calendar-plus', words: 'meeting calendar', run: () => openEventEditor({ title, guests: others.map((p) => ({ name: p.name, email: p.email, status: 'waiting' })) }) });
+    add('mail2', { id: 'as-event', label: 'Create event from this conversation', icon: 'calendar-plus', words: 'meeting calendar', run: () => openEventEditor({ account: one.account, title, guests: others.map((p) => ({ name: p.name, email: p.email, status: 'waiting' })) }) });
     add('mail2', { id: 'as-task', label: 'Create task from this conversation', icon: 'square-check', words: 'to do', run: () => taskFromMessage(one) });
     if (others.includes(one.from)) {
       const who = one.from.name || one.from.email;
       add('more', { id: 'as-rule', label: `Create rule for ${who}`, icon: 'workflow', words: 'filter automatic', run: () => openRuleEditor({ name: `Mail from ${who}`, when: [{ field: 'from', op: 'is', value: one.from.email }], then: [{ do: 'move', value: '' }] }) });
-      add('more', { id: 'block', label: `Block ${who}`, icon: 'ban', words: 'junk spam sender', run: () => file(rows, (r) => act.junk(r, { block: true })) });
+      add('more', { id: 'block', label: `Block ${who}`, icon: 'ban', words: 'junk spam sender', run: () => file(rows, (r) => act.junk(r, { block: true, sender: one.from })) });
     }
   }
 

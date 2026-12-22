@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="night">#0B1730</color>
+    <color name="night_top">#13194A</color>
+    <color name="aurora">#63F0B4</color>
+    <color name="ink">#E9F2F7</color>
+    <color name="mute">#A5B6CA</color>
+</resources>

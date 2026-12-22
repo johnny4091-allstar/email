@@ -80,7 +80,7 @@
 .people dd li .ib { width: 28px; height: 28px; margin-left: 4px; opacity: 0; }
 .people dd li:hover .ib, .people dd li .ib:focus-visible { opacity: 1; }
 .people .grs { display: flex; flex-wrap: wrap; gap: 6px; }
-.people-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 11px; border: 1px solid var(--line-2); border-radius: 14px; font-size: 13px; line-height: 1.2; }
+.people-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 11px; border: 1px solid var(--line-2); border-radius: 14px; font-size: 13px; line-height: 1.2; overflow-wrap: anywhere; }
 .people-chip:hover { background: var(--tint); }
 .people-chip.on { border-color: var(--blue); background: var(--pick); color: var(--link); font-weight: 600; }
 .people .person section { margin-top: 24px; }

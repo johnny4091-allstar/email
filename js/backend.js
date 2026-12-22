@@ -7,7 +7,7 @@ function androidLink(link) { // the object Android gives to this page: see docs/
 export const shell = globalThis.aerogram?.post ? globalThis.aerogram : globalThis.AerogramLink?.postMessage ? androidLink(globalThis.AerogramLink) : null;
 export const platform = shell?.platform || 'web';
 
-export class BackendError extends Error { constructor({ code, message }) { super(message); this.code = code; } }
+export class BackendError extends Error { constructor({ code, message, reason, help }) { super(message); Object.assign(this, { code, reason, help }); } }
 
 function connect(link) {
   const waiting = new Map(), listeners = new Map();

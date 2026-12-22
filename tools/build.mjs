@@ -36,7 +36,7 @@ async function desktop() {
   await mkdir(out, { recursive: true });
   await buildUi(`${out}/ui`);
   const node = { bundle: true, platform: 'node', target: 'node24', format: 'esm', external: ['electron'], logLevel: 'warning', legalComments: 'none', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } };
-  await build({ ...node, entryPoints: { engine: `${root}/desktop/engine.mjs` }, outdir: out, outExtension: { '.js': '.mjs' }, define: { SERVICES: JSON.stringify({ ...services, google: services.google?.desktop }) } });
+  await build({ ...node, entryPoints: { engine: `${root}/desktop/engine.mjs` }, outdir: out, outExtension: { '.js': '.mjs' }, define: { SERVICES: JSON.stringify({ ...services, google: services.google && { desktop: services.google.desktop } }) } });
   await build({ ...node, entryPoints: { main: `${root}/desktop/main.mjs` }, outdir: out, outExtension: { '.js': '.mjs' } });
   await build({ entryPoints: [`${root}/desktop/preload.cjs`], bundle: true, platform: 'node', format: 'cjs', external: ['electron'], outfile: `${out}/preload.cjs` });
   await cp(`${root}/desktop/icons`, `${out}/icons`, { recursive: true });
@@ -49,7 +49,7 @@ async function android() {
   await buildUi(`${out}/ui`);
   if (!existsSync(make)) return console.warn('The Android engine bundle is not there yet');
   const { bundleEngine } = await import(make);
-  await bundleEngine({ out: `${out}/engine`, services: { ...services, google: services.google?.android } });
+  await bundleEngine({ out: `${out}/engine`, services });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

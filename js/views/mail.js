@@ -1,7 +1,7 @@
 // Mail: search box, folder pane, command bar, message list and reading pane.
-import { html, cx, Icon, IconBtn, Btn, Avatar, ProviderMark, Tag, Side, Empty, DialogHead, openMenu, openDialog, promptDialog, toast, fmtSize, fileIcon, useMedia, PHONE, DRAWER, useState, useEffect, useLayoutEffect, useRef } from '../lib/ui.js';
+import { html, cx, Icon, IconBtn, Btn, Avatar, ProviderMark, Tag, Side, Empty, DialogHead, openMenu, openDialog, promptDialog, fmtSize, fileIcon, useMedia, arrows, PHONE, DRAWER, useState, useEffect, useLayoutEffect, useRef } from '../lib/ui.js';
 import { state, ui, setUI, setSettings, transact, useApp, byId, accountOf } from '../store.js';
-import { ROLES, TABS, conversations, threadMessages, badge, tabUnread, hasTabs, customFolders, folderName, isSnoozed, knownPeople } from '../select.js';
+import { ROLES, TABS, conversations, threadMessages, badge, tabUnread, hasTabs, customFolders, folderName, isSnoozed, knownPeople, sizeOf } from '../select.js';
 import { plain, words, OPERATORS } from '../search.js';
 import { fmtStamp, fmtWhen, fmtFull, groupOf } from '../lib/dates.js';
 import { MailBody, hasRemote } from '../lib/mailbody.js';
@@ -25,11 +25,14 @@ export function SearchBox() {
   const { ui, state } = useApp();
   const [open, setOpen] = useState(false), [at, setAt] = useState(-1);
   const box = useRef(), input = useRef(), q = ui.query, last = q.split(/\s+/).at(-1).toLowerCase();
-  const run = (query) => setUI({ query, view: 'mail', picked: [], ...(query.trim() && { reading: false }) });
+  const run = (query) => (query.trim() ? setUI({ query, view: 'mail', picked: [], reading: false }) : act.endSearch());
+  // "from:pri", "to: ama": a person picked from the list answers the question that was asked.
+  const asked = /(^|\s)(-?)(from|to|cc):\s*(\S*)$/i.exec(q);
   const swap = (text) => { run(`${q.slice(0, q.length - q.split(/\s+/).at(-1).length)}${text}`); input.current.focus(); setAt(-1); };
   const ops = OPERATORS.filter((o) => !last || o.op.startsWith(last)).slice(0, last ? 4 : 7).map((o) => ({ key: o.op, icon: 'search', text: o.op, hint: o.eg ? `${o.help}, as in ${o.eg}` : o.help, go: () => swap(o.op.endsWith(':') ? o.op : `${o.op} `) }));
-  const word = last.replace(/^(from|to):/, '');
-  const who = word.length > 1 ? knownPeople(state).filter((p) => `${p.name} ${p.email}`.toLowerCase().includes(word)).slice(0, 4).map((p) => ({ key: p.email, person: p, text: p.name || p.email, hint: p.email, go: () => { swap(`from:${p.email} `); setOpen(false); } })) : [];
+  const word = asked ? asked[4].toLowerCase() : last;
+  const about = (p) => { run(asked ? `${q.slice(0, asked.index)}${asked[1]}${asked[2]}${asked[3].toLowerCase()}:${p.email} ` : `${q.slice(0, q.length - last.length)}from:${p.email} `); input.current.focus(); setAt(-1); setOpen(false); };
+  const who = word.length > 1 ? knownPeople(state).filter((p) => `${p.name} ${p.email}`.toLowerCase().includes(word)).slice(0, 4).map((p) => ({ key: p.email, person: p, text: p.name || p.email, hint: p.email, go: () => about(p) })) : [];
   const items = [...who, ...ops];
   useEffect(() => {
     if (!open) return;
@@ -43,7 +46,7 @@ export function SearchBox() {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setAt((at + (e.key === 'ArrowDown' ? 1 : -1) + items.length + 1) % (items.length + 1)); }
     if (e.key === 'Enter') { if (open && items[at]) items[at].go(); else setOpen(false); }
   };
-  return html`<div class="search" ref=${box} role="search" onFocusOut=${(e) => { if (e.relatedTarget && !box.current.contains(e.relatedTarget)) setOpen(false); }}>
+  return html`<div class="search" ref=${box} role="search" onfocusout=${(e) => { if (e.relatedTarget && !box.current.contains(e.relatedTarget)) setOpen(false); }}>
     <${Icon} n="search" />
     <input id="search" ref=${input} type="text" role="combobox" aria-expanded=${String(open && items.length > 0)} aria-controls="search-tips" aria-activedescendant=${items[at] ? `tip-${at}` : undefined} autocomplete="off" spellcheck=${false} placeholder="Search mail" aria-label="Search mail" value=${q}
       onFocus=${() => setOpen(true)} onClick=${() => setOpen(true)} onInput=${(e) => { run(e.target.value); setOpen(true); setAt(-1); }} onKeyDown=${onKeyDown} />
@@ -79,7 +82,7 @@ function FolderRow({ loc, icon, name, depth = 0, custom }) {
   };
   return html`<button type="button" class=${cx('fold', on && 'on', over && 'over')} style=${{ paddingLeft: 10 + depth * 18 }} aria-current=${on ? 'page' : undefined} onClick=${() => act.goTo(loc)} onContextMenu=${loc.category ? undefined : menu}
     onDragOver=${canDrop ? (e) => { if ([...e.dataTransfer.types].includes(DRAG)) { e.preventDefault(); setOver(true); } } : undefined} onDragLeave=${() => setOver(false)} onDrop=${canDrop ? drop : undefined}>
-    ${icon.startsWith('#') ? html`<i class="dot" style=${{ background: icon }}></i>` : html`<${Icon} n=${icon} />`}<span class="clip">${name}</span>${count > 0 && html`<em class="num">${count}</em>`}</button>`;
+    ${icon.startsWith('#') ? html`<i class="dot" style=${{ background: `color-mix(in srgb, ${icon} 68%, #e9f2f7)` }}></i>` : html`<${Icon} n=${icon} />`}<span class="clip">${name}</span>${count > 0 && html`<em class="num">${count}</em>`}</button>`;
 }
 async function newFolder(account, parent) {
   const name = await promptDialog({ title: 'New folder', label: 'Name', ok: 'Create' });
@@ -132,14 +135,17 @@ const bucketItems = (rows) => state.settings.inboxStyle !== 'focused' || ui.loc.
 
 /** Commands for the chosen conversations; used by the bar, the overflow menu and the right-click menu. */
 function commands(rows) {
-  const chosen = conversations(state, ui).filter((c) => rows.includes(c.id) || rows.includes(c.thread)), one = chosen.length === 1 ? chosen[0] : null;
-  const last = one && threadMessages(state, one.thread, ui.loc).filter((m) => m.folder !== 'drafts').at(-1), none = !rows.length;
-  const unread = chosen.some((c) => c.unread), flagged = chosen.some((c) => c.flagged), pinned = chosen.some((c) => c.pinned), inJunk = ui.loc.folder === 'junk' && !ui.query;
+  const chosen = act.rowsFor(rows), one = chosen.length === 1 ? chosen[0] : null, none = !rows.length;
+  const last = one && (state.settings.conversations ? threadMessages(state, one.thread, ui.loc) : [one.latest]).filter((m) => m.folder !== 'drafts').at(-1);
+  const unread = chosen.some((c) => c.unread), flagged = chosen.some((c) => c.flagged), pinned = chosen.some((c) => c.pinned);
+  const all = chosen.flatMap((c) => c.messages), allIn = (folder) => all.length > 0 && all.every((m) => m.folder === folder);
+  // What is not sent yet stays where it is, and deleted mail does not come back from a snooze.
+  const fixed = none || !act.fileable(rows).length, awake = none || !act.snoozable(rows).length;
   return [
     { id: 'delete', label: 'Delete', icon: 'trash-2', none, run: () => act.trash(rows) },
-    { id: 'archive', label: 'Archive', icon: 'archive', none: none || ui.loc.folder === 'archive', run: () => act.archive(rows) },
-    inJunk ? { id: 'notjunk', label: 'Not junk', icon: 'mail-check', none, run: () => act.notJunk(rows) } : { id: 'report', label: 'Report', icon: 'octagon-alert', none, menu: () => reportMenu(rows) },
-    { id: 'move', label: 'Move', icon: 'folder-input', none, menu: () => moveMenuItems(rows) },
+    { id: 'archive', label: 'Archive', icon: 'archive', none: fixed || allIn('archive'), run: () => act.archive(rows) },
+    allIn('junk') ? { id: 'notjunk', label: 'Not junk', icon: 'mail-check', none, run: () => act.notJunk(rows) } : { id: 'report', label: 'Report', icon: 'octagon-alert', none: fixed, menu: () => reportMenu(rows) },
+    { id: 'move', label: 'Move', icon: 'folder-input', none: fixed, menu: () => moveMenuItems(rows) },
     '|',
     { id: 'reply', label: 'Reply', icon: 'reply', none: !last, run: () => act.reply(last) },
     { id: 'replyall', label: 'Reply all', icon: 'reply-all', none: !last, run: () => act.reply(last, true) },
@@ -148,7 +154,7 @@ function commands(rows) {
     { id: 'read', label: unread ? 'Mark as read' : 'Mark as unread', icon: unread ? 'mail-open' : 'mail', none, run: () => act.toggleRead(rows) },
     { id: 'flag', label: flagged ? 'Remove flag' : 'Flag', icon: 'flag', on: flagged, none, run: () => act.toggleFlag(rows) },
     { id: 'category', label: 'Category', icon: 'tag', none, menu: () => categoryMenuItems(rows) },
-    { id: 'snooze', label: 'Snooze', icon: 'alarm-clock', none, menu: () => snoozeMenuItems(rows) },
+    { id: 'snooze', label: 'Snooze', icon: 'alarm-clock', none: awake, menu: () => snoozeMenuItems(rows) },
     { id: 'pin', label: pinned ? 'Unpin' : 'Pin to top', icon: pinned ? 'pin-off' : 'pin', none, run: () => act.togglePin(rows) },
     { id: 'sweep', label: 'Sweep', icon: 'brush', none: !one || mine(one.latest.from), menu: () => sweepMenu(one.latest) },
   ];
@@ -182,16 +188,18 @@ function CommandBar() {
 
 // --- message list -----------------------------------------------------------------------------------
 const snippets = new WeakMap();
-const snippet = (m) => { let s = snippets.get(m); if (s === undefined) snippets.set(m, s = plain(String(m.html || '').replace(/<div data-(quote|signature)[\s\S]*$/, '')).slice(0, 220)); return s; };
+const snippet = (m) => { let s = snippets.get(m); if (s === undefined) snippets.set(m, s = (m.html == null ? m.preview || '' : plain(m.html.replace(/<div data-(quote|signature)[\s\S]*$/, ''))).slice(0, 220)); return s; };
+/** Who your own message went to. Everybody may be in Cc or Bcc. */
+const sentTo = (m) => { const [k, name] = [['to', 'To'], ['cc', 'Cc'], ['bcc', 'Bcc']].find(([x]) => m[x]?.length) || []; return k ? `${name}: ${m[k].map(nameOf).join(', ')}` : 'No recipient yet'; };
 function Hi({ text, terms }) {
   if (!terms.length) return text;
   const re = new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'ig');
   return String(text).split(re).map((p, i) => (i % 2 ? html`<mark>${p}</mark>` : p));
 }
 function peopleOf(c) {
-  if (['sent', 'drafts', 'scheduled', 'outbox'].includes(ui.loc.folder) && !ui.query) return c.latest.to?.length ? `To: ${c.latest.to.map(nameOf).join(', ')}` : 'No recipient yet';
-  if (c.count < 2) return mine(c.latest.from) ? `To: ${(c.latest.to || []).map(nameOf).join(', ')}` : nameOf(c.latest.from);
-  const names = [...new Set([nameOf(c.latest.from), ...threadMessages(state, c.thread, ui.loc).reverse().map((m) => (mine(m.from) ? 'You' : nameOf(m.from)))])];
+  if (['sent', 'drafts', 'scheduled', 'outbox'].includes(ui.loc.folder) && !ui.query) return sentTo(c.latest);
+  if (c.count < 2) return mine(c.latest.from) ? sentTo(c.latest) : nameOf(c.latest.from);
+  const names = [...new Set([c.latest, ...threadMessages(state, c.thread, ui.loc).reverse()].map((m) => (mine(m.from) ? 'You' : nameOf(m.from))))];
   return names.length > 1 ? names.slice(0, 3).map((x, i) => (i ? x.split(' ')[0] : x)).join(', ') : names[0];
 }
 const stampOf = (c) => (ui.loc.folder === 'snoozed' && !ui.query ? fmtWhen(c.latest.snoozedUntil) : c.latest.folder === 'scheduled' ? fmtWhen(c.latest.sendAt) : fmtStamp(c.latest.date));
@@ -201,7 +209,8 @@ function Row({ c, terms, onOpen, onPick }) {
   const s = state.settings, picked = ui.picked.includes(c.id), open = ui.thread === c.id, m = c.latest, el = useRef(), sw = useRef(null);
   const [dx, setDx] = useState(0);
   const cats = c.categories.map((id) => byId('categories', id)).filter(Boolean);
-  const acc = accountOf(c.account), who = peopleOf(c), face = mine(m.from) && m.to?.[0] ? m.to[0] : m.from;
+  const acc = accountOf(c.account), who = peopleOf(c), face = (mine(m.from) && (m.to?.[0] || m.cc?.[0] || m.bcc?.[0])) || m.from;
+  const files = c.messages.some((x) => !act.unsent(x)), naps = files && c.messages.some((x) => !['trash', 'junk'].includes(x.folder)), rows = () => (ui.picked.includes(c.id) ? ui.picked : [c.id]);
   const quick = (label, n, run, extra = {}) => html`<${IconBtn} n=${n} size=${17} label=${label} tabindex="-1" ...${extra} onClick=${(e) => { stop(e); run([c.id], e); }} />`;
   const down = (e) => { if (e.pointerType === 'touch') sw.current = { x: e.clientX, y: e.clientY }; };
   const moveBy = (e) => {
@@ -215,40 +224,47 @@ function Row({ c, terms, onOpen, onPick }) {
     if (!g?.on) return;
     el.current.dataset.swiped = '1'; setTimeout(() => { if (el.current) delete el.current.dataset.swiped; }, 60);
     const a = SWIPES[g.d > 0 ? s.swipeRight : s.swipeLeft];
-    if (a && Math.abs(g.d) > 90) a[2]([c.id], { clientX: e.clientX, clientY: e.clientY });
+    if (a && Math.abs(g.d) > 90) a[2](rows(), { clientX: e.clientX, clientY: e.clientY });
   };
   const swipe = dx ? SWIPES[dx > 0 ? s.swipeRight : s.swipeLeft] : null;
-  const menu = (e) => { e.preventDefault(); const rows = picked ? ui.picked : [c.id]; openMenu(e, [...asItems(commands(rows)), ...bucketItems(rows)], { label: 'Message actions' }); };
+  const menu = (e) => { e.preventDefault(); openMenu(e, [...asItems(commands(rows())), ...bucketItems(rows())], { label: 'Message actions' }); };
   const label = `${c.unread ? 'Unread. ' : ''}${who}. ${c.subject}. ${stampOf(c)}${c.flagged ? '. Flagged' : ''}${c.attachments.length ? '. Has attachments' : ''}`;
   return html`<li ref=${el} data-row=${c.id} class=${cx('row', c.unread && 'unread', open && 'open', picked && 'picked', s.density)} draggable=${!matchMedia('(pointer: coarse)').matches} onContextMenu=${menu}
-    onDragStart=${(e) => { const rows = picked ? ui.picked : [c.id]; e.dataTransfer.setData(DRAG, JSON.stringify(rows)); e.dataTransfer.effectAllowed = 'move'; const g = document.createElement('div'); g.className = 'ghost'; g.textContent = rows.length > 1 ? `${rows.length} conversations` : c.subject; document.body.append(g); e.dataTransfer.setDragImage(g, 12, 12); setTimeout(() => g.remove()); }}
+    onDragStart=${(e) => { const list = rows(); e.dataTransfer.setData(DRAG, JSON.stringify(list)); e.dataTransfer.effectAllowed = 'move'; const g = document.createElement('div'); g.className = 'ghost'; g.textContent = list.length > 1 ? `${list.length} conversations` : c.subject; document.body.append(g); e.dataTransfer.setDragImage(g, 12, 12); setTimeout(() => g.remove()); }}
     onPointerDown=${down} onPointerMove=${moveBy} onPointerUp=${up} onPointerCancel=${() => { sw.current = null; setDx(0); }}>
     ${swipe && html`<div class=${cx('under', dx < 0 && 'left')}><${Icon} n=${swipe[0]} />${Math.abs(dx) > 90 && swipe[1]}</div>`}
     <div class="slide" style=${dx ? { transform: `translateX(${dx}px)` } : undefined}>
       <button type="button" class="hit" aria-label=${label} aria-current=${open ? 'true' : undefined} onClick=${(e) => { if (el.current.dataset.swiped) return; onOpen(c, e); }}></button>
-      <span class="face"><${Avatar} person=${face} size=${s.density === 'compact' ? 28 : 36} />${ui.loc.account === 'all' && html`<${ProviderMark} account=${acc} size=${16} />`}
-        <input type="checkbox" aria-label=${`Select ${c.subject}`} checked=${picked} onClick=${(e) => { e.stopPropagation(); onPick(c, e.shiftKey); }} /></span>
+      <label class="face"><${Avatar} person=${face} size=${s.density === 'compact' ? 28 : 36} />${ui.loc.account === 'all' && html`<${ProviderMark} account=${acc} size=${16} />`}
+        <input type="checkbox" aria-label=${`Select ${c.subject}`} checked=${picked} onClick=${(e) => { e.stopPropagation(); onPick(c, e.shiftKey); }} /></label>
       <span class="who clip" aria-hidden="true"><${Hi} text=${who} terms=${terms} />${c.count > 1 && html`<i class="num">${c.count}</i>`}</span>
       <span class="marks" aria-hidden="true">${c.latest.importance === 'high' && html`<${Icon} n="triangle-alert" size=${15} cls="red" />`}${c.messages.some((x) => x.invite) && html`<${Icon} n="calendar" size=${15} />`}${c.attachments.length > 0 && html`<${Icon} n="paperclip" size=${15} />`}${c.pinned && html`<${Icon} n="pin" size=${15} fill cls="blue" />`}${c.flagged && html`<${Icon} n="flag" size=${15} fill cls="red" />`}</span>
       <time class="num" aria-hidden="true">${stampOf(c)}</time>
       <span class="subj clip" aria-hidden="true">${m.folder === 'drafts' && html`<b class="draft">Draft </b>`}<${Hi} text=${c.subject} terms=${terms} /></span>
       <span class="snip" aria-hidden="true" style=${{ '--lines': Math.max(1, s.previewLines) }} hidden=${s.previewLines === 0 && !cats.length}>${cats.map((x) => html`<${Tag} key=${x.id} category=${x} />`)}${s.previewLines > 0 && html`<${Hi} text=${snippet(m)} terms=${terms} />`}</span>
-      <span class="quick">${ui.loc.folder !== 'archive' && quick('Archive', 'archive', act.archive)}${quick('Delete', 'trash-2', act.trash)}${quick(c.flagged ? 'Remove flag' : 'Flag', 'flag', act.toggleFlag, { fill: c.flagged })}${quick('Snooze', 'alarm-clock', (r, e) => openMenu(e, snoozeMenuItems(r), { label: 'Snooze' }))}</span>
+      <span class="quick">${files && !c.messages.every((x) => x.folder === 'archive') && quick('Archive', 'archive', act.archive)}${quick('Delete', 'trash-2', act.trash)}${quick(c.flagged ? 'Remove flag' : 'Flag', 'flag', act.toggleFlag, { fill: c.flagged })}${naps && quick('Snooze', 'alarm-clock', (r, e) => openMenu(e, snoozeMenuItems(r), { label: 'Snooze' }))}</span>
     </div></li>`;
 }
 
 const FILTERS = [['all', 'All mail', 'mail'], ['unread', 'Unread', 'mail-warning'], ['flagged', 'Flagged', 'flag'], ['attachments', 'With attachments', 'paperclip'], ['mentions', 'Mentions you', 'at-sign']];
 const SORTS = [['date', 'Date'], ['from', 'Sender'], ['subject', 'Subject'], ['size', 'Size']];
 
-function List({ width }) {
+function List({ width, phone }) {
   const { ui, state } = useApp();
   const rows = conversations(state, ui), terms = words(ui.query), q = ui.query.trim(), scroller = useRef(), anchor = useRef(null);
   const tabs = hasTabs(state, ui), style = state.settings.inboxStyle;
   const acc = ui.loc.account === 'all' ? null : accountOf(ui.loc.account);
   const title = q ? `${rows.length} ${rows.length === 1 ? 'result' : 'results'}` : ui.loc.category ? byId('categories', ui.loc.category)?.name || 'Category' : folderName(state, ui.loc.folder);
   const where = JSON.stringify([ui.loc, ui.tab, ui.filter, !!q]);
-  useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = 0; anchor.current = null; }, [where]);
-  const ids = rows.map((r) => r.id), pickedHere = ui.picked.filter((x) => ids.includes(x));
+  // Only the rows around what you see are drawn, and more when you scroll. `high` is the average height of a drawn row.
+  const [drawn, setDrawn] = useState(60), high = useRef(80), ul = useRef();
+  const upTo = Math.min(rows.length, Math.max(drawn, rows.findIndex((c) => c.id === ui.thread) + 30));
+  useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = 0; anchor.current = null; setDrawn(60); }, [where]);
+  useLayoutEffect(() => { if (ul.current && upTo) high.current = ul.current.offsetHeight / upTo || 80; });
+  const onScroll = () => { const el = scroller.current, need = Math.ceil((el.scrollTop + el.clientHeight) / high.current) + 20; if (need > upTo && upTo < rows.length) setDrawn(need + 40); };
+  const ids = rows.map((r) => r.id), here = new Set(ids), pickedHere = ui.picked.filter((x) => here.has(x));
+  // Rows that left the list are no longer chosen, whatever took them away: otherwise a command would reach mail nobody sees.
+  useLayoutEffect(() => { if (pickedHere.length < ui.picked.length) setUI({ picked: pickedHere }); });
   const onPick = (c, shift) => {
     const cur = ids.indexOf(c.id), from = ids.indexOf(anchor.current);
     if (shift && from >= 0) { const [a, b] = from < cur ? [from, cur] : [cur, from]; setUI({ picked: [...new Set([...ui.picked, ...ids.slice(a, b + 1)])] }); return; }
@@ -264,8 +280,15 @@ function List({ width }) {
   };
   const some = ui.filter !== 'all' ? FILTERS.find((f) => f[0] === ui.filter)[1] : null;
   const empty = q ? ['No matches', 'Try fewer words, or add in:anywhere to look in Junk and Deleted too.'] : some ? [`Nothing under "${some}"`, 'Other mail in this folder is hidden by the filter.'] : { inbox: ['You have read everything', 'New mail lands here.'], drafts: ['No drafts', 'Messages you start and close are kept here.'], snoozed: ['Nothing snoozed', 'Snoozed mail waits here until its time comes.'], scheduled: ['Nothing scheduled', 'Use Send later when you write a message.'], flagged: ['Nothing flagged', 'Flag a message to find it here.'], junk: ['No junk', 'Suspicious mail is kept here.'], trash: ['Nothing deleted', 'Deleted mail stays here until you empty it.'] }[ui.loc.folder] || ['This folder is empty', 'Drag messages here, or use Move.'];
+  const filterBy = (filter) => setUI({ filter, picked: [], kept: null });
+  // On a phone there is no command bar, so the header offers what can be done with the ticked rows.
+  const toggleAll = { label: pickedHere.length === ids.length ? 'Select none' : 'Select all', onClick: () => setUI({ picked: pickedHere.length === ids.length ? [] : ids }) };
+  const cmds = phone && pickedHere.length > 0 ? commands(pickedHere).filter((c) => c !== '|' && !c.none) : [], main = ['archive', 'delete', 'read'];
+  const chosenBar = () => html`<${IconBtn} n="x" label="Clear selection" onClick=${() => setUI({ picked: [] })} /><h1 class="clip" aria-live="polite">${pickedHere.length} selected</h1>${!phone ? html`<${Btn} small kind="quiet" onClick=${toggleAll.onClick}>${toggleAll.label}<//>`
+    : html`<span class="grow"></span>${main.map((id) => cmds.find((c) => c.id === id)).filter(Boolean).map((c) => html`<${IconBtn} key=${c.id} n=${c.icon} label=${c.label} onClick=${c.run} />`)}<${IconBtn} n="ellipsis-vertical" label="More actions" aria-haspopup="menu" onClick=${(e) => openMenu(e, [{ ...toggleAll, icon: 'check-check' }, '-', ...asItems(cmds.filter((c) => !main.includes(c.id))), ...bucketItems(pickedHere)], { label: 'More actions', alignEnd: true })} />`}`;
+  const searchIn = (e) => { const go = (account) => setUI({ loc: { ...ui.loc, account }, before: ui.before || ui.loc, picked: [] }); openMenu(e, [{ heading: 'Search in' }, { label: 'All accounts', checked: !acc, onClick: () => go('all') }, ...state.accounts.map((a) => ({ id: a.id, label: a.label, hint: a.email, checked: ui.loc.account === a.id, onClick: () => go(a.id) }))], { label: 'Search in' }); };
   let last = null;
-  const body = rows.map((c) => {
+  const body = rows.slice(0, upTo).map((c) => {
     const g = ui.sort !== 'date' ? null : c.pinned ? 'Pinned' : ['scheduled', 'snoozed'].includes(ui.loc.folder) && !q ? null : groupOf(c.latest.date, state.settings.weekStart);
     const head = g && g !== last ? html`<li class="gh" key=${`g-${g}`} role="presentation">${g}</li>` : null;
     if (g) last = g;
@@ -273,15 +296,15 @@ function List({ width }) {
   });
   return html`<section class="list panel" style=${width ? { flexBasis: `${width}px` } : undefined} aria-label="Messages">
     <header class="lh">
-      ${pickedHere.length > 0 ? html`<${IconBtn} n="x" label="Clear selection" onClick=${() => setUI({ picked: [] })} /><h1>${pickedHere.length} selected</h1><${Btn} small kind="quiet" onClick=${() => setUI({ picked: pickedHere.length === ids.length ? [] : ids })}>${pickedHere.length === ids.length ? 'Select none' : 'Select all'}<//>`
-        : html`<h1 class="clip">${title}</h1>${acc && !q && html`<small class="clip">${acc.label}</small>`}${q && html`<${Btn} small kind="quiet" onClick=${() => setUI({ loc: { ...ui.loc, account: ui.loc.account === 'all' ? act.targets().length && rows[0] ? rows[0].account : state.accounts[0].id : 'all' } })}>${acc ? `In ${acc.label}` : 'All accounts'}<//>`}<span class="grow"></span>
+      ${pickedHere.length > 0 ? chosenBar()
+        : html`<h1 class="clip">${title}</h1>${acc && !q && html`<small class="clip">${acc.label}</small>`}${q && html`<${Btn} small kind="quiet" cls="where" aria-haspopup="menu" onClick=${searchIn}><span class="clip">${acc ? `In ${acc.label}` : 'All accounts'}</span><${Icon} n="chevron-down" size=${14} /><//>`}<span class="grow"></span>
         ${!q && ['trash', 'junk'].includes(ui.loc.folder) && rows.length > 0 && html`<${Btn} small kind="quiet" onClick=${() => act.emptyFolder(ui.loc)}>Empty<//>`}
-        <${IconBtn} n="list-filter" label=${some ? `Filter: ${some}` : 'Filter'} on=${ui.filter !== 'all'} aria-haspopup="menu" onClick=${(e) => openMenu(e, FILTERS.map(([v, label, icon]) => ({ label, icon, checked: ui.filter === v, onClick: () => setUI({ filter: v, picked: [] }) })), { label: 'Filter', alignEnd: true })} />
+        <${IconBtn} n="list-filter" label=${some ? `Filter: ${some}` : 'Filter'} on=${ui.filter !== 'all'} aria-haspopup="menu" onClick=${(e) => openMenu(e, FILTERS.map(([v, label, icon]) => ({ label, icon, checked: ui.filter === v, onClick: () => filterBy(v) })), { label: 'Filter', alignEnd: true })} />
         <${IconBtn} n="arrow-up-down" label="Sort" aria-haspopup="menu" onClick=${(e) => openMenu(e, [{ heading: 'Sort by' }, ...SORTS.map(([v, label]) => ({ label, checked: ui.sort === v, onClick: () => setUI({ sort: v, sortDir: v === 'date' || v === 'size' ? -1 : 1 }) })), '-', { label: ui.sort === 'date' ? 'Newest first' : ui.sort === 'size' ? 'Largest first' : 'Z to A', checked: ui.sortDir === -1, onClick: () => setUI({ sortDir: -1 }) }, { label: ui.sort === 'date' ? 'Oldest first' : ui.sort === 'size' ? 'Smallest first' : 'A to Z', checked: ui.sortDir === 1, onClick: () => setUI({ sortDir: 1 }) }], { label: 'Sort', alignEnd: true })} />`}
     </header>
-    ${tabs && html`<div class=${cx('tabs', style)} role="tablist" aria-label="Inbox tabs">${(style === 'focused' ? [{ id: 'focused', name: 'Focused' }, { id: 'other', name: 'Other' }] : TABS).map((t) => { const on = ui.tab === t.id || (!['focused', 'other'].includes(t.id) && t.id === 'primary' && !TABS.some((x) => x.id === ui.tab)), k = tabUnread(state, ui, t.id); return html`<button type="button" role="tab" key=${t.id} aria-selected=${String(on)} class=${on ? 'on' : ''} title=${t.name} onClick=${() => setUI({ tab: t.id, picked: [], thread: null })}>${t.icon && html`<${Icon} n=${t.icon} size=${16} />`}<span>${t.name}</span>${k > 0 && html`<em class="num">${k}</em>`}</button>`; })}</div>`}
-    ${some && html`<p class="fnote">${some}<button type="button" onClick=${() => setUI({ filter: 'all' })}>Show all</button></p>`}
-    <div class="scroll-y grow" ref=${scroller}>${rows.length ? html`<ul id="list">${body}</ul>` : html`<${Empty} title=${empty[0]} text=${empty[1]}>${some && html`<${Btn} onClick=${() => setUI({ filter: 'all' })}>Show all mail<//>`}<//>`}</div>
+    ${tabs && html`<div class=${cx('tabs', style)} role="tablist" aria-label="Inbox tabs" onKeyDown=${arrows}>${(style === 'focused' ? [{ id: 'focused', name: 'Focused' }, { id: 'other', name: 'Other' }] : TABS).map((t) => { const on = ui.tab === t.id || (!['focused', 'other'].includes(t.id) && t.id === 'primary' && !TABS.some((x) => x.id === ui.tab)), k = tabUnread(state, ui, t.id); return html`<button type="button" role="tab" key=${t.id} tabindex=${on ? 0 : -1} aria-selected=${String(on)} class=${on ? 'on' : ''} title=${t.name} onClick=${() => setUI({ tab: t.id, picked: [], thread: null })}>${t.icon && html`<${Icon} n=${t.icon} size=${16} />`}<span>${t.name}</span>${k > 0 && html`<em class="num">${k}</em>`}</button>`; })}</div>`}
+    ${some && html`<p class="fnote">${some}<button type="button" onClick=${() => filterBy('all')}>Show all</button></p>`}
+    <div class="scroll-y grow" ref=${scroller} onScroll=${onScroll}>${rows.length ? html`<ul id="list" ref=${ul} aria-label=${`Messages, ${rows.length} in this list`}>${body}</ul>${upTo < rows.length && html`<div style=${{ height: `${Math.round((rows.length - upTo) * high.current)}px` }}></div>`}` : html`<${Empty} title=${empty[0]} text=${empty[1]}>${some && html`<${Btn} onClick=${() => filterBy('all')}>Show all mail<//>`}<//>`}</div>
   </section>`;
 }
 
@@ -300,27 +323,28 @@ function Attachments({ files }) {
 }
 function details(m) {
   const line = (k, v) => v && html`<tr><th scope="row">${k}</th><td>${v}</td></tr>`, list = (l) => (l || []).map((p) => (p.name ? `${p.name} <${p.email}>` : p.email)).join(', ');
-  openDialog((close) => html`<${DialogHead} title="Message details" onClose=${close} /><div class="dbody"><table class="kv"><tbody>${line('From', list([m.from]))}${line('Replies go to', m.replyAddress && list([m.replyAddress]))}${line('To', list(m.to))}${line('Cc', list(m.cc))}${line('Date', fmtFull(m.date))}${line('Subject', m.subject)}${line('Account', accountOf(m.account).email)}${line('Folder', folderName(state, m.folder))}${line('Size', fmtSize((m.html || '').length + (m.attachments || []).reduce((n, a) => n + a.size, 0)))}${line('Message ID', `${m.id}@${m.from.email.split('@')[1]}`)}</tbody></table></div>`, { label: 'Message details', width: 560 });
+  openDialog((close) => html`<${DialogHead} title="Message details" onClose=${close} /><div class="dbody"><table class="kv"><tbody>${line('From', list([m.from]))}${line('Replies go to', m.replyAddress && list([m.replyAddress]))}${line('To', list(m.to))}${line('Cc', list(m.cc))}${line('Date', fmtFull(m.date))}${line('Subject', m.subject)}${line('Account', accountOf(m.account).email)}${line('Folder', folderName(state, m.folder))}${line('Size', fmtSize(sizeOf(m)))}${line('Message ID', `${m.id}@${m.from.email.split('@')[1]}`)}</tbody></table></div>`, { label: 'Message details', width: 560 });
 }
 function messageMenu(m) {
   const own = mine(m.from), row = [state.settings.conversations ? m.thread : m.id];
   return [
     { label: 'Reply', icon: 'reply', onClick: () => act.reply(m) }, { label: 'Reply all', icon: 'reply-all', onClick: () => act.reply(m, true) }, { label: 'Forward', icon: 'forward', onClick: () => act.forward(m) }, '-',
-    { label: 'Create event', icon: 'calendar-plus', onClick: () => openEventEditor({ title: m.subject.replace(/^((re|fwd?):\s*)+/i, ''), guests: [m.from, ...m.to, ...(m.cc || [])].filter((p) => !mine(p)).map((p) => ({ name: p.name, email: p.email, status: 'waiting' })), notes: snippet(m) }) },
+    { label: 'Create event', icon: 'calendar-plus', onClick: () => openEventEditor({ account: m.account, title: m.subject.replace(/^((re|fwd?):\s*)+/i, ''), guests: [m.from, ...(m.to || []), ...(m.cc || [])].filter((p) => !mine(p)).map((p) => ({ name: p.name, email: p.email, status: 'waiting' })), notes: snippet(m) }) },
     { label: 'Create task', icon: 'square-check', onClick: () => taskFromMessage(m) },
     !own && { label: 'Create rule', icon: 'workflow', onClick: () => ruleFrom(m) }, '-',
     { label: 'Mark as unread', icon: 'mail', onClick: () => transact('Marked as unread', (t) => t.set('messages', m.id, { unread: true }), { quiet: true }) },
-    { label: 'Delete this message', icon: 'trash-2', onClick: () => { transact('Message deleted', (t) => t.set('messages', m.id, { folder: 'trash' })); if (!threadMessages(state, m.thread, ui.loc).some((x) => x.folder !== 'trash')) setUI({ thread: null, reading: false }); } },
+    { label: m.folder === 'trash' ? 'Delete for good' : 'Delete this message', icon: 'trash-2', onClick: () => act.trashMessage(m) },
     !own && { label: 'Find mail from this sender', icon: 'search', onClick: () => setUI({ query: `from:${m.from.email}`, reading: false }) },
-    !own && { label: 'Block sender', icon: 'ban', onClick: () => act.junk(row, { block: true }) }, '-',
+    !own && { label: 'Block sender', icon: 'ban', onClick: () => act.junk(row, { block: true, sender: m.from }) }, '-',
     { label: 'Message details', icon: 'info', onClick: () => details(m) },
   ].filter(Boolean);
 }
 
 function Message({ m, open, onToggle, terms }) {
   const [all, setAll] = useState(false), s = state.settings;
-  const remote = !m.showImages && s.images !== 'always' && !(s.imageSenders || []).includes(m.from.email) && hasRemote(m.html);
-  const to = (m.to || []).map((p) => (mine(p) ? 'you' : nameOf(p))), more = [...to, ...(m.cc || []).map((p) => (mine(p) ? 'you' : nameOf(p)))];
+  const remote = !m.showImages && s.images !== 'always' && !(s.imageSenders || []).includes(m.from.email) && (m.html == null ? !!m.hasRemote : hasRemote(m.html, !!m.designed));
+  const to = (m.to || []).map((p) => (mine(p) ? 'you' : nameOf(p))), more = [...to, ...(m.cc || []).map((p) => (mine(p) ? 'you' : nameOf(p)))], hidden = !more.length && m.bcc?.length ? m.bcc.map(nameOf) : null;
+  const names = hidden || more, reached = names.length ? `${hidden ? 'Bcc' : 'To'} ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}` : 'No recipient yet';
   const card = (p) => (e) => { stop(e); openContactCard(e, p); };
   if (!open) return html`<article class="msg shut"><button type="button" class="line" aria-expanded="false" onClick=${onToggle}><${Avatar} person=${m.from} size=${28} /><b class="clip">${mine(m.from) ? 'You' : nameOf(m.from)}</b><span class="clip">${m.folder === 'drafts' && html`<b class="draft">Draft </b>`}${snippet(m)}</span><time class="num">${fmtStamp(m.date)}</time></button></article>`;
   const who = (l) => l.map((p, i) => html`${i > 0 && ', '}<button type="button" class="person" onClick=${card(p)}>${nameOf(p)}${p.name && html` <small>${p.email}</small>`}</button>`);
@@ -328,8 +352,8 @@ function Message({ m, open, onToggle, terms }) {
     <header>
       <button type="button" class="face" aria-label=${`Contact card for ${nameOf(m.from)}`} onClick=${card(m.from)}><${Avatar} person=${m.from} size=${40} /></button>
       <div class="from"><button type="button" class="person" onClick=${card(m.from)}><b>${nameOf(m.from)}</b> <small>${m.from.email}</small></button>
-        ${all ? html`<div class="addr"><span>To: ${who(m.to || [])}</span>${m.cc?.length > 0 && html`<span>Cc: ${who(m.cc)}</span>`}${m.bcc?.length > 0 && html`<span>Bcc: ${who(m.bcc)}</span>`}<span>${fmtFull(m.date)}</span></div>` : null}
-        <button type="button" class="tos" aria-expanded=${String(all)} onClick=${() => setAll(!all)}><span class="clip">${all ? 'Hide details' : `To ${more.slice(0, 3).join(', ')}${more.length > 3 ? ` and ${more.length - 3} more` : ''}`}</span><${Icon} n=${all ? 'chevron-up' : 'chevron-down'} size=${14} /></button></div>
+        ${all ? html`<div class="addr">${m.to?.length > 0 && html`<span>To: ${who(m.to)}</span>`}${m.cc?.length > 0 && html`<span>Cc: ${who(m.cc)}</span>`}${m.bcc?.length > 0 && html`<span>Bcc: ${who(m.bcc)}</span>`}<span>${fmtFull(m.date)}</span></div>` : null}
+        <button type="button" class="tos" aria-expanded=${String(all)} onClick=${() => setAll(!all)}><span class="clip">${all ? 'Hide details' : reached}</span><${Icon} n=${all ? 'chevron-up' : 'chevron-down'} size=${14} /></button></div>
       <div class="when"><time class="num" title=${fmtFull(m.date)}>${fmtStamp(m.date)}</time>
         <span><${IconBtn} n="flag" size=${17} label=${m.flagged ? 'Remove flag' : 'Flag'} on=${m.flagged} fill=${m.flagged} cls="flagb" onClick=${() => transact(null, (t) => t.set('messages', m.id, { flagged: !m.flagged }))} />
         ${m.folder !== 'drafts' && html`<${IconBtn} n="reply" label="Reply" onClick=${() => act.reply(m)} />`}<${IconBtn} n="ellipsis-vertical" label="More for this message" aria-haspopup="menu" onClick=${(e) => openMenu(e, messageMenu(m), { label: 'Message', alignEnd: true })} /></span></div>
@@ -341,7 +365,8 @@ function Message({ m, open, onToggle, terms }) {
     ${remote && !m.phishing && html`<p class="ban"><${Icon} n="image" /><span>Pictures are blocked so the sender cannot see that you opened this.</span><${Btn} small onClick=${(e) => openMenu(e, [{ label: 'Show pictures in this message', icon: 'image', onClick: () => transact(null, (t) => t.set('messages', m.id, { showImages: true })) }, { label: `Always show from ${nameOf(m.from)}`, icon: 'check', onClick: () => setSettings({ imageSenders: [...(s.imageSenders || []), m.from.email] }) }, { label: 'Picture settings', icon: 'settings-2', onClick: () => openSettings('mail') }], { label: 'Pictures' })}>Show pictures<//></p>`}
     ${m.unsubscribe && html`<p class="unsub">${m.unsubscribed ? 'You unsubscribed from this list.' : html`Mailing list. <button type="button" onClick=${() => act.unsubscribe(m)}>Unsubscribe</button>`}</p>`}
     ${m.invite && html`<${InviteCard} message=${m} />`}
-    <${MailBody} html=${m.html} designed=${!!m.designed} images=${!remote} terms=${terms} onMailto=${(email) => act.openCompose({ to: [{ name: '', email }], account: m.account })} />
+    ${m.html == null ? html`<div class="wait" role="status">${m.preview && html`<p>${m.preview}</p>`}<p>Loading the message</p></div>`
+      : html`<${MailBody} html=${m.html} designed=${!!m.designed} images=${!remote} terms=${terms} onMailto=${({ to, cc, subject, body }) => { const people = (l) => l.map((email) => ({ name: '', email })); act.openCompose({ to: people(to), cc: people(cc), subject, account: m.account, ...(body && { body: act.textHtml(body) }) }); }} />`}
     ${m.attachments?.length > 0 && html`<${Attachments} files=${m.attachments} />`}
   </article>`;
 }
@@ -359,7 +384,7 @@ function Reader({ back }) {
   useLayoutEffect(() => { setFlip({}); if (scroller.current) scroller.current.scrollTop = 0; }, [ui.thread]);
   useEffect(() => { if (inline) end.current?.scrollIntoView({ block: 'nearest' }); }, [inline?.id]);
   if (ui.picked.length > 1) return html`<section class="reader panel" aria-label="Reading pane"><${Empty} title=${`${ui.picked.length} conversations selected`} text="Use the buttons above, or drag them to a folder."><${Btn} onClick=${() => setUI({ picked: [] })}>Clear selection<//><//></section>`;
-  if (!msgs.length && !inline) return html`<section class="reader panel" aria-label="Reading pane"><${Empty} title="Nothing open" text="Pick a message to read it here." /></section>`;
+  if (!msgs.length && !inline) return html`<section class="reader panel" aria-label="Reading pane">${back && html`<div class="rbar"><${IconBtn} n="arrow-left" label="Back to the list" onClick=${() => setUI({ reading: false })} /></div>`}<${Empty} title="Nothing open" text="Pick a message to read it here." /></section>`;
   const first = msgs[0] || inline.draft, last = msgs.at(-1), acc = accountOf(first.account), row = [ui.thread], sent = msgs.filter((m) => m.folder !== 'drafts').at(-1);
   const cats = [...new Set(msgs.flatMap((m) => m.categories || []))].map((id) => byId('categories', id)).filter(Boolean);
   const isOpen = (m) => flip[m.id] ?? (m === last || m === sent || seen.current.open.has(m.id));
@@ -395,7 +420,7 @@ export function MailView() {
     <div class="mm">
       ${!phone && html`<${CommandBar} />`}
       <div class=${cx('panes', pane)}>
-        ${!covered && html`<${List} width=${pane === 'right' ? width : 0} />`}
+        ${!covered && html`<${List} width=${pane === 'right' ? width : 0} phone=${phone} />`}
         ${pane === 'right' && html`<${Splitter} value=${width} onChange=${(w) => setSettings({ listWidth: Math.max(250, Math.min(620, w)) })} />`}
         ${(pane !== 'off' || covered) && html`<${Reader} back=${pane === 'off'} />`}
       </div>

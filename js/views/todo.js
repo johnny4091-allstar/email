@@ -30,12 +30,18 @@ const STEP = {
   monthly: (t, i) => addMonths(t, i),
   yearly: (t, i) => addMonths(t, 12 * i),
 };
-/** First date of a repeating series that falls after the given moment, or null. */
-export function nextDate(from, repeat, after = from) {
-  const step = STEP[repeat];
+const lastOfMonth = (t) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); };
+/** First date of a repeating series that falls after the given moment, or null. `day` is the wanted day of the month: a short month gets its last day. */
+export function nextDate(from, repeat, after = from, day = new Date(from).getDate()) {
+  const step = STEP[repeat], byMonth = repeat === 'monthly' || repeat === 'yearly';
   if (!step) return null;
-  for (let i = 1; i < 1500; i++) { const x = step(from, i); if (x > after) return x; }
+  for (let i = 1; i < 1500; i++) { let x = step(from, i); if (byMonth) x = new Date(x).setDate(Math.min(day, lastOfMonth(x))); if (x > after) return x; }
   return null;
+}
+/** What the next task of a repeat gets: { due, repeatDay }. repeatDay remembers the 31st while a short month makes it the 28th or 30th. */
+export function nextRepeat({ due, repeat, repeatDay }, after = startOfDay()) {
+  const from = due ?? startOfDay(), on = new Date(from).getDate(), day = on === lastOfMonth(from) ? Math.max(on, repeatDay || 0) : on, next = nextDate(from, repeat, after, day);
+  return next && { due: next, repeatDay: (repeat === 'monthly' || repeat === 'yearly') && new Date(next).getDate() < day ? day : null };
 }
 const dueText = (t) => {
   const d = dayDiff(t);
@@ -54,7 +60,9 @@ const duePresets = () => [
 ];
 
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-const DUE_WORDS = new RegExp(`^(.*?\\S)(\\s+(?:(?:by|on|due)\\s+)?(today|tonight|tomorrow|next week|${WEEKDAYS.join('|')}))$`, 'i');
+// The words that lead up to a date go with it: "for Monday", "by the end of Friday", "until next week", "this Friday".
+const DUE_WORDS = new RegExp(`^(.*?\\S)(\\s+(?:(?:by (?:the )?end of|by|on|due|for|before|until|till)\\s+)*(?:(?:this|next)\\s+(?=(?:${WEEKDAYS.join('|')})$))?(today|tonight|tomorrow|next week|${WEEKDAYS.join('|')}))$`, 'i');
+const NAMED_DAY = /\b(?:black friday|good friday|cyber monday|easter (?:sunday|monday)|palm sunday|ash wednesday|shrove tuesday)$/i; // a name, not a date
 /** Read dates and "!" at the end of typed text. Words in `skip` stay part of the title. */
 export function understand(text, skip = []) {
   let title = text.trim(), tail = '', due = null, word = null, important = false, bang = false, m;
@@ -62,7 +70,7 @@ export function understand(text, skip = []) {
     if (!bang && (m = /^(.*[^\s!])(\s*!+)$/.exec(title))) {
       bang = true; title = m[1];
       if (skip.includes('!')) tail = m[2] + tail; else important = true;
-    } else if (due == null && (m = DUE_WORDS.exec(title))) {
+    } else if (due == null && !NAMED_DAY.test(title) && (m = DUE_WORDS.exec(title))) {
       const w = m[3].toLowerCase();
       title = m[1];
       if (skip.includes(w)) { tail = m[2] + tail; continue; }
@@ -103,14 +111,16 @@ function sorter(sort, dir) {
 
 // --- changes ------------------------------------------------------------------------------------
 const newTask = (patch) => ({ id: uid('k'), list: homeList().id, title: '', notes: '', due: null, repeat: null, done: false, doneAt: null, important: false, myDay: false, steps: [], messageId: null, createdAt: Date.now(), order: Math.min(0, ...orders().values()) - 1, ...patch });
-const patchTask = (label, id, patch, opts = { quiet: true }) => transact(label, (t) => t.set('tasks', id, patch), opts);
+/** A date or repeat chosen by hand starts the series afresh, so the day of the month kept for it goes. */
+const afresh = (k, patch) => (k?.repeatDay != null && ('due' in patch || 'repeat' in patch) ? { ...patch, repeatDay: null } : patch);
+const patchTask = (label, id, patch, opts = { quiet: true }) => transact(label, (t) => t.set('tasks', id, afresh(byId('tasks', id), patch)), opts);
 function setDone(k, done) {
   if (!done) return patchTask('Task reopened', k.id, { done: false, doneAt: null });
-  const due = k.repeat ? nextDate(k.due ?? startOfDay(), k.repeat, startOfDay()) : null;
-  transact(due ? `Completed. Next one ${dueInline(due)}` : 'Task completed', (t) => {
+  const next = k.repeat && nextRepeat(k);
+  transact(next ? `Completed. Next one ${dueInline(next.due)}` : 'Task completed', (t) => {
     // The repeat moves on to the next task, so ticking this one again cannot create a second copy.
-    t.set('tasks', k.id, { done: true, doneAt: Date.now(), ...(due && { repeat: null }) });
-    if (due) t.add('tasks', { ...k, id: uid('k'), due, done: false, doneAt: null, myDay: false, createdAt: Date.now(), order: orders().get(k.id), steps: (k.steps || []).map((s) => ({ ...s, id: uid('s'), done: false })) });
+    t.set('tasks', k.id, { done: true, doneAt: Date.now(), ...(next && { repeat: null }) });
+    if (next) t.add('tasks', { ...k, id: uid('k'), ...next, done: false, doneAt: null, myDay: false, createdAt: Date.now(), order: orders().get(k.id), steps: (k.steps || []).map((s) => ({ ...s, id: uid('s'), done: false })) });
   });
 }
 function deleteTask(id) {
@@ -126,7 +136,7 @@ function reorder(shown, id, target, after, patch) {
   const slots = ids.map((x) => ord.get(x)).sort((a, b) => a - b);
   for (let i = 1; i < slots.length; i++) if (slots[i] <= slots[i - 1]) slots[i] = slots[i - 1] + 0.001;
   const next = new Map([...ord, ...ids.map((x, i) => [x, slots[i]])]);
-  transact('Task moved', (t) => state.tasks.forEach((k) => { if (k.order !== next.get(k.id) || (k.id === id && patch)) t.set('tasks', k.id, { order: next.get(k.id), ...(k.id === id && patch) }); }), { quiet: true });
+  transact('Task moved', (t) => state.tasks.forEach((k) => { if (k.order !== next.get(k.id) || (k.id === id && patch)) t.set('tasks', k.id, { order: next.get(k.id), ...(k.id === id && patch && afresh(k, patch)) }); }), { quiet: true });
   setUI({ taskSort: 'manual', taskSortDir: 1 });
 }
 const openList = (id) => setUI({ taskList: id, taskId: null, drawer: false });

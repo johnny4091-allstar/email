@@ -101,7 +101,7 @@
 .compose [data-ink="red"], .compose .cz-tools .ink-red { color: var(--red); }
 .compose [data-ink="orange"], .compose .cz-tools .ink-orange { color: light-dark(#b45309, #f5a65b); }
 .compose [data-ink="green"], .compose .cz-tools .ink-green { color: var(--ok); }
-.compose [data-ink="blue"], .compose .cz-tools .ink-blue { color: var(--link); }
+.compose [data-ink="blue"], .compose .cz-tools .ink-blue { color: light-dark(#1d56c4, #8db8ff); }
 .compose [data-ink="purple"], .compose .cz-tools .ink-purple { color: light-dark(#7c3aad, #c79bf2); }
 .compose [data-ink="grey"], .compose .cz-tools .ink-grey { color: var(--mute); }
 .compose .cz-earlier { align-self: flex-start; flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 26px; margin: 8px 16px 0; padding: 0 10px 0 8px; border-radius: 13px; background: var(--tint); color: var(--mute); font-size: 13px; }
@@ -138,6 +138,9 @@
 .compose.inline .cz-label { flex-basis: 30px; }
 .compose.inline .cz-row:has(.cz-subject) .cz-label { flex-basis: 56px; }
 .compose.inline .cz-foot { position: sticky; bottom: 0; z-index: 1; }
+.compose.inline .cz-earlier { scroll-margin-bottom: 124px; } /* clear of the buttons above when it takes the focus */
+/* minimised messages lie over the end of the conversation: leave room to scroll it clear of them */
+body:has(.cdock .is-bar, .cdock .cz-more) .reader { padding-bottom: calc(var(--row) + 14px); }
 
 @container (max-width: 439px) {
   .compose .cz-wide { display: none; }

@@ -1,8 +1,8 @@
 // Adding and removing mail accounts, plus the small account parts Preferences shares.
 import { html, useState, useEffect, useRef, Icon, Btn, ProviderMark, Switch, Select, Field, DialogHead, openDialog, confirmDialog, closeAll, toast, cx } from '../lib/ui.js';
 import { state, ui, setUI, subscribe, transact, uid, byId } from '../store.js';
-import { goTo } from '../actions.js';
-import { ROLES, folderAccount } from '../select.js';
+import { goTo, pruneRules } from '../actions.js';
+import { folderExists } from '../select.js';
 import { PROVIDERS, providerById, discover } from '../data/providers.js';
 import { HOUR, MIN, at, fmtWeekdayLong, fmtTime } from '../lib/dates.js';
 
@@ -22,8 +22,9 @@ export function Swatches({ value, onChange, label = 'Colour', taken = [] }) {
     const all = [...e.currentTarget.children], here = all.indexOf(e.target.closest('button'));
     all[(here + step + all.length) % all.length]?.focus(); // Enter or Space picks it
   };
-  return html`<div class="set-swatches" role="radiogroup" aria-label=${label} onKeyDown=${keys}>${list.map(([c, name]) => html`
-    <button type="button" key=${c} role="radio" aria-checked=${String(c === value)} aria-label=${name} title=${name} style=${{ background: c }} onClick=${() => onChange(c)}>${c === value && html`<${Icon} n="check" size=${16} />`}</button>`)}</div>`;
+  const at = Math.max(0, list.findIndex(([c]) => c === value));
+  return html`<div class="set-swatches" role="radiogroup" aria-label=${label} onKeyDown=${keys}>${list.map(([c, name], i) => html`
+    <button type="button" key=${c} role="radio" tabindex=${i === at ? 0 : -1} aria-checked=${String(c === value)} aria-label=${name} title=${name} style=${{ background: c }} onClick=${() => onChange(c)}>${c === value && html`<${Icon} n="check" size=${16} />`}</button>`)}</div>`;
 }
 
 /** How an account is connected, in a few words. */
@@ -33,13 +34,6 @@ export function connection(account) {
 }
 export const serverLine = (s) => (s?.host ? `${s.host}, port ${s.port}, ${s.security}` : 'Not set');
 
-/** Leave out rule actions that no longer have a target. A rule left with nothing to do is switched off. */
-export function pruneRules(t, gone) {
-  for (const r of state.rules) {
-    const then = r.then.filter((a) => !gone(a));
-    if (then.length !== r.then.length) t.set('rules', r.id, { then, ...(!then.length && { on: false }) });
-  }
-}
 /** Remove an account with its messages, calendars and events. One Undo brings everything back. */
 export function dropAccount(id, { contact } = {}) {
   const acc = byId('accounts', id), rest = state.accounts.filter((a) => a.id !== id);
@@ -53,6 +47,11 @@ export function dropAccount(id, { contact } = {}) {
     state.events.filter((e) => cals.includes(e.calendar)).forEach((e) => t.remove('events', e.id));
     cals.forEach((c) => t.remove('calendars', c));
     pruneRules(t, (a) => a.do === 'move' && folders.includes(a.value));
+    // A rule for mail in this account has nothing left to look at.
+    for (const r of state.rules) {
+      const here = (c) => c.field === 'account' && c.value === id, off = r.match === 'any' ? r.when.length > 0 && r.when.every(here) : r.when.some(here);
+      if (off && r.on) t.set('rules', r.id, { on: false });
+    }
     if (contact) t.remove('contacts', contact);
     t.remove('accounts', id);
   });
@@ -64,12 +63,12 @@ export async function removeAccount(id) {
   if (ok) dropAccount(id);
   return ok;
 }
-// If the folder on screen disappears (account removed, or its creation undone), show the common inbox.
+// If the place on screen disappears (account removed, folder deleted or its creation undone), show the common inbox.
 subscribe(() => {
   if (!state) return;
-  const { account, folder } = ui.loc;
-  if ((account !== 'all' && !byId('accounts', account)) || (folder && !ROLES.some((r) => r.id === folder) && folder !== 'outbox' && !folderAccount(state, folder)))
-    setUI({ loc: { account: account !== 'all' && byId('accounts', account) ? account : 'all', folder: 'inbox' }, thread: null, picked: [], reading: false });
+  const { account, folder, category } = ui.loc;
+  if ((account !== 'all' && !byId('accounts', account)) || (category ? !byId('categories', category) : folder && !folderExists(state, folder)))
+    setUI({ loc: { account: account !== 'all' && byId('accounts', account) ? account : 'all', folder: 'inbox' }, before: null, thread: null, picked: [], reading: false });
 });
 
 // --- the sample mailbox ---------------------------------------------------------------------------

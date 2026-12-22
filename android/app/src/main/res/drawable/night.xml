@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The aurora night of the interface, for the moments and the edges where the page does not draw. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape><gradient android:angle="270" android:startColor="@color/night_top" android:centerColor="@color/night" android:endColor="@color/night" /></shape></item>
+    <item><shape><gradient android:type="radial" android:centerX="0.2" android:centerY="0" android:gradientRadius="60%p" android:startColor="#334FD3B4" android:endColor="#004FD3B4" /></shape></item>
+    <item><shape><gradient android:type="radial" android:centerX="0.85" android:centerY="0.02" android:gradientRadius="55%p" android:startColor="#338A66E6" android:endColor="#008A66E6" /></shape></item>
+</layer-list>

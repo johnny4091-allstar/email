@@ -1,5 +1,6 @@
 {
   "google": { "desktop": { "clientId": "", "clientSecret": "" }, "android": { "clientId": "" } },
   "microsoft": { "clientId": "" },
-  "yahoo": { "clientId": "" }
+  "yahoo": { "clientId": "", "clientSecret": "" },
+  "aol": { "clientId": "", "clientSecret": "" }
 }

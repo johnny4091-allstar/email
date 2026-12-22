@@ -23,6 +23,12 @@ const HIDDEN = ['trash', 'junk', 'outbox'];
 export const customFolders = (state, accountId) => state.accounts.filter((a) => !accountId || accountId === 'all' || a.id === accountId).flatMap((a) => (a.folders || []).map((f) => ({ ...f, account: a.id })));
 export const folderAccount = (state, id) => state.accounts.find((a) => a.folders?.some((f) => f.id === id))?.id || null;
 export const folderName = (state, id) => ROLES.find((r) => r.id === id)?.name || customFolders(state).find((f) => f.id === id)?.name || (id === 'outbox' ? 'Sending' : 'Folder');
+export const folderExists = (state, id) => id === 'outbox' || ROLES.some((r) => r.id === id) || !!folderAccount(state, id);
+/** Mail in a folder that its account does not have. No folder lists it, so it has to be put somewhere. */
+export function strays(state) {
+  const roles = new Set([...ROLES.map((r) => r.id), 'outbox']), owner = new Map(customFolders(state).map((f) => [f.id, f.account]));
+  return state.messages.filter((m) => !roles.has(m.folder) && owner.get(m.folder) !== m.account);
+}
 export const isSnoozed = (m, now = Date.now()) => (m.snoozedUntil || 0) > now;
 
 /** Is a message shown at this location? loc: { account, folder, category? } */
@@ -54,58 +60,87 @@ export const searchCtx = (state) => ({
   accountName: (m) => { const a = state.accounts.find((x) => x.id === m.account); return a ? `${a.name} ${a.email} ${a.provider}` : ''; },
 });
 
+// What is open stays in the list it was opened from, although reading it, or taking its flag off, means the filter or the
+// search no longer finds it. It leaves when it is moved, or when something else is opened.
+const placeOf = (ui) => JSON.stringify([ui.loc, ui.tab, ui.filter, ui.query.trim()]);
+const spotOf = (m) => [m.account, m.folder, m.snoozedUntil || '', m.bucket, m.tab].join('|');
+/** What ui.kept holds for an open row. */
+export const keepRow = (ui, id, messages) => ({ thread: id, place: placeOf(ui), spots: Object.fromEntries(messages.map((m) => [m.id, spotOf(m)])) });
+
 /** Messages for the list pane, before grouping. */
 export function listMessages(state, ui) {
-  const now = Date.now(), q = ui.query.trim(), keep = FILTERS[ui.filter] || FILTERS.all;
+  const now = Date.now(), q = ui.query.trim(), pass = FILTERS[ui.filter] || FILTERS.all;
+  const spots = ui.thread && ui.kept?.thread === ui.thread && ui.kept.place === placeOf(ui) ? ui.kept.spots : null, kept = (m) => !!spots && spots[m.id] === spotOf(m);
   if (q) {
     const groups = parseQuery(q), ctx = { ...searchCtx(state), now };
     const wide = groups.flat().some((t) => !t.neg && (t.key === 'in' || t.key === 'folder'));
-    return state.messages.filter((m) => (ui.loc.account === 'all' || m.account === ui.loc.account) && (wide || !HIDDEN.includes(m.folder)) && matches(m, groups, ctx) && keep(m));
+    return state.messages.filter((m) => (ui.loc.account === 'all' || m.account === ui.loc.account) && (wide || !HIDDEN.includes(m.folder)) && ((pass(m) && matches(m, groups, ctx)) || kept(m)));
   }
   const tabs = hasTabs(state, ui);
-  return state.messages.filter((m) => inLoc(m, ui.loc, now) && (!tabs || inTab(m, state, ui.tab)) && keep(m));
+  return state.messages.filter((m) => (inLoc(m, ui.loc, now) && (!tabs || inTab(m, state, ui.tab)) && pass(m)) || kept(m));
 }
+
+const byThread = new WeakMap(); // message list -> conversations; every change makes a new list
+const threadsOf = (messages) => {
+  let all = byThread.get(messages);
+  if (!all) {
+    byThread.set(messages, all = new Map());
+    for (const m of messages) if (all.has(m.thread)) all.get(m.thread).push(m); else all.set(m.thread, [m]);
+  }
+  return all;
+};
 
 /** All messages of a conversation, oldest first. Deleted and junk ones only appear when they are what is being viewed. */
 export function threadMessages(state, thread, loc) {
-  const all = state.messages.filter((m) => m.thread === thread);
+  const all = threadsOf(state.messages).get(thread) || [];
   const shown = all.filter((m) => !HIDDEN.includes(m.folder) || m.folder === loc?.folder);
-  return (shown.length ? shown : all).sort((a, b) => a.date - b.date);
+  return (shown.length ? shown : [...all]).sort((a, b) => a.date - b.date);
 }
 
+/** Size in bytes. Mail from a server says how large it is; its text may not be here yet. */
+export const sizeOf = (m) => m.size ?? (m.html?.length || 0) + (m.attachments || []).reduce((n, a) => n + a.size, 0);
 const SORTS = {
   date: (c) => c.latest.date,
   from: (c) => (c.latest.from.name || c.latest.from.email).toLowerCase(),
   subject: (c) => c.subject.toLowerCase().replace(/^((re|fw|fwd):\s*)+/, ''),
   size: (c) => c.size,
 };
+let last = null;
 /** Conversation rows for the list pane, sorted, pinned first. With conversations switched off each message is its own row. */
 export function conversations(state, ui) {
-  const rows = new Map(), grouped = state.settings.conversations;
-  for (const m of listMessages(state, ui)) {
-    const id = grouped ? m.thread : m.id;
-    if (!rows.has(id)) rows.set(id, []);
-    rows.get(id).push(m);
-  }
-  const totals = new Map();
-  if (grouped) for (const m of state.messages) if (!HIDDEN.includes(m.folder)) totals.set(m.thread, (totals.get(m.thread) || 0) + 1);
-  const list = [...rows].map(([id, ms]) => {
-    ms.sort((a, b) => a.date - b.date);
-    const latest = ms.at(-1);
-    return {
-      id, thread: latest.thread, account: latest.account, messages: ms, latest, subject: latest.subject || '(no subject)',
-      count: grouped ? Math.max(totals.get(id) || 1, ms.length) : 1,
-      unread: ms.some((m) => m.unread), flagged: ms.some((m) => m.flagged), pinned: ms.some((m) => m.pinned),
-      categories: [...new Set(ms.flatMap((m) => m.categories || []))],
-      attachments: ms.flatMap((m) => m.attachments || []),
-      size: ms.reduce((n, m) => n + (m.html?.length || 0) + (m.attachments || []).reduce((s, a) => s + a.size, 0), 0),
-    };
-  });
+  // The list, the command bar and the keyboard all ask for the same rows while the screen is drawn.
+  const key = [state.messages, state.accounts, state.categories, state.settings, ui.loc, ui.tab, ui.filter, ui.sort, ui.sortDir, ui.query, ui.thread, ui.kept], now = Date.now();
+  if (!last || now - last.made > 1000 || now < last.made || last.key.some((x, i) => x !== key[i])) last = { key, made: now, rows: sorted(asRows(state, listMessages(state, ui)), ui) };
+  return last.rows;
+}
+function sorted(list, ui) {
   const by = SORTS[ui.sort] || SORTS.date;
   return list.sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     const x = by(a), y = by(b);
     return (x < y ? -1 : x > y ? 1 : b.latest.date - a.latest.date) * (x === y ? 1 : ui.sortDir);
+  });
+}
+/** Messages put together as rows. */
+export function asRows(state, messages) {
+  const rows = new Map(), grouped = state.settings.conversations;
+  for (const m of messages) {
+    const id = grouped ? m.thread : m.id;
+    if (!rows.has(id)) rows.set(id, []);
+    rows.get(id).push(m);
+  }
+  const all = grouped && threadsOf(state.messages);
+  return [...rows].map(([id, ms]) => {
+    ms.sort((a, b) => a.date - b.date);
+    const latest = ms.at(-1);
+    return {
+      id, thread: latest.thread, account: latest.account, messages: ms, latest, subject: latest.subject || '(no subject)',
+      count: grouped ? Math.max(all.get(id).filter((m) => !HIDDEN.includes(m.folder)).length, ms.length) : 1,
+      unread: ms.some((m) => m.unread), flagged: ms.some((m) => m.flagged), pinned: ms.some((m) => m.pinned),
+      categories: [...new Set(ms.flatMap((m) => m.categories || []))],
+      attachments: ms.flatMap((m) => m.attachments || []),
+      size: ms.reduce((n, m) => n + sizeOf(m), 0),
+    };
   });
 }
 

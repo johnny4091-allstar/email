@@ -219,3 +219,52 @@ test('uid carries its prefix and differs each time', () => {
   assert.match(s.uid('m'), /^m-[a-z0-9]{8,}$/);
   assert.notEqual(s.uid('m'), s.uid('m'));
 });
+
+test('a list that changed twice: each change can be taken back by itself', () => {
+  s.reset(() => ({ ...sample(), accounts: [{ id: 'work', name: 'Robin', email: 'r@x.example', folders: [] }] }));
+  const make = (id) => { let entry; s.setToaster((label, opts) => { entry = opts; }); s.transact(`made ${id}`, (t) => t.set('accounts', 'work', { folders: [...s.byId('accounts', 'work').folders, { id, name: id }] })); return entry; };
+  const one = make('f-one'), two = make('f-two'), names = () => s.byId('accounts', 'work').folders.map((f) => f.id);
+  one.onAction(); assert.deepEqual(names(), ['f-two']);
+  two.onAction(); assert.deepEqual(names(), []);
+});
+
+test('setUndone hears about every undo', () => {
+  let n = 0; s.setUndone(() => n++);
+  move('a', 'archive'); s.undo(); assert.equal(n, 1);
+  s.setUndone(() => {});
+});
+
+test('a collection that older copies do not have is made when it is needed, others are refused', () => {
+  s.transact('always', (t) => t.add('buckets', { id: 'a@b.example', bucket: 'other' }));
+  assert.equal(s.byId('buckets', 'a@b.example').bucket, 'other');
+  s.undo(); assert.equal(s.byId('buckets', 'a@b.example'), undefined);
+  assert.throws(() => s.transact('x', (t) => t.add('nonsense', { id: 1 })));
+});
+
+test('full storage: the words are kept without the pictures, and it is said once', () => {
+  const real = localStorage.setItem, room = 60000;
+  localStorage.setItem = (k, v) => { if (v.length > room) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); real(k, v); };
+  try {
+    s.transact(null, (t) => t.add('messages', { id: 'big', folder: 'drafts', subject: 'Letter', html: '<p>Words</p>', attachments: [{ id: 'f', name: 'p.png', dataUrl: `data:image/png;base64,${'A'.repeat(90000)}` }] }));
+    s.flush(); s.flush();
+    assert.equal(s.isSaved(), false);
+    assert.equal(toasts.filter((t) => /no room/.test(t.label)).length, 1);
+    const kept = JSON.parse([...disk.values()][0]).state.messages.find((m) => m.id === 'big');
+    assert.deepEqual([kept.html, kept.attachments[0].name, kept.attachments[0].dataUrl], ['<p>Words</p>', 'p.png', undefined]);
+    assert.ok(get('big').attachments[0].dataUrl, 'what is open now keeps its picture');
+    s.transact(null, (t) => t.remove('messages', 'big')); s.flush();
+    assert.equal(s.isSaved(), true);
+  } finally { localStorage.setItem = real; }
+});
+
+test('a damaged saved copy is completed, or its broken items are left out', () => {
+  const fresh = () => ({ ...sample(), accounts: [{ id: 'work', name: 'Robin', email: 'robin@northline.example', folders: [] }], events: [], rules: [], categories: [] });
+  const load = (state) => { s.boot(fresh, { v: 1, state }); return s.state; };
+  assert.equal(load({ messages: null }).messages.length, 3);
+  const good = load({ ...fresh(), messages: [null, 7, { id: 'x', account: 'work', folder: 'f-gone', from: null, subject: 'S' }], events: null, settings: { look: 5, density: 'compact' } });
+  assert.deepEqual(good.messages.map((m) => m.id), ['x']);
+  const [x] = good.messages;
+  assert.equal(x.folder, 'inbox', 'mail in a folder nobody has goes to the inbox');
+  assert.ok(Number.isFinite(x.date) && Array.isArray(x.to) && x.from && Array.isArray(x.attachments));
+  assert.deepEqual([good.settings.look, good.settings.density, good.events], ['system', 'compact', []]);
+});

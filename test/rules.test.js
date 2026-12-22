@@ -112,3 +112,8 @@ test('a later rule that archives or deletes keeps the message in its own account
   assert.equal(p.folder, 'archive');
   assert.equal(p.account ?? 'gmail', 'gmail');
 });
+
+test('a body condition looks at the preview while the text has not come', () => {
+  assert.ok(is('body', 'contains', 'slates', mail({ html: undefined, preview: 'Roof slates' })));
+  assert.ok(!is('body', 'contains', 'slates', mail({ html: undefined })));
+});

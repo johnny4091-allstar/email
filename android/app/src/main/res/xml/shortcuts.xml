@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="write" android:enabled="true" android:icon="@drawable/ic_short_write" android:shortcutShortLabel="@string/write"><intent android:action="app.aerogram.mail.NEW" android:targetPackage="app.aerogram.mail" android:targetClass="app.aerogram.mail.MainActivity" /></shortcut>
+    <shortcut android:shortcutId="search" android:enabled="true" android:icon="@drawable/ic_short_search" android:shortcutShortLabel="@string/search" android:shortcutLongLabel="@string/search_long"><intent android:action="app.aerogram.mail.SEARCH" android:targetPackage="app.aerogram.mail" android:targetClass="app.aerogram.mail.MainActivity" /></shortcut>
+</shortcuts>

@@ -1,6 +1,6 @@
 // Calendar: day, week, month and agenda, event details, the event editor, invitations inside mail, reminders.
 // All-day events run from the first midnight to the midnight after their last day.
-import { html, cx, Icon, IconBtn, Btn, Avatar, ProviderMark, Switch, Segmented, Select, Field, Side, Empty, openMenu, openPopover, openDialog, DialogHead, toast, useMedia, PHONE, DRAWER, useState, useEffect, useLayoutEffect, useRef } from '../lib/ui.js';
+import { html, cx, Icon, IconBtn, Btn, Avatar, ProviderMark, Switch, Segmented, Select, Field, Side, Empty, openMenu, openPopover, openDialog, DialogHead, toast, useMedia, PHONE, DRAWER, useState, useEffect, useLayoutEffect, useMemo, useRef } from '../lib/ui.js';
 import { state, ui, setUI, useApp, transact, uid, byId, accountOf } from '../store.js';
 import { openCompose } from '../actions.js';
 import { knownPeople } from '../select.js';
@@ -42,6 +42,12 @@ const known = (s) => (['yes', 'maybe', 'no'].includes(s) ? s : 'waiting');
 const statusOf = (e) => (invited(e) ? known(e.response || e.guests?.find(mine)?.status) : null);
 const STATUS = { yes: { label: 'Yes', icon: 'check' }, maybe: { label: 'Maybe', icon: 'circle-help' }, no: { label: 'No', icon: 'x' }, waiting: { label: 'Not answered', icon: 'clock' } };
 const defaultCalendar = (account = state.settings.defaultAccount) => state.calendars.find((c) => c.account === account) || state.calendars[0];
+/** An account can come without a calendar. The first event makes one. */
+function firstCalendar(account = state.settings.defaultAccount) {
+  const a = accountOf(account), c = a && { id: uid('cal'), account: a.id, name: a.label || a.email, color: a.color, visible: true };
+  if (c) transact(null, (t) => t.add('calendars', c));
+  return c && byId('calendars', c.id);
+}
 
 const STEPS = { daily: ['d', 1], weekdays: ['d', 1], weekly: ['d', 7], monthly: ['m', 1], yearly: ['m', 12] };
 const repeatText = (e) => ({
@@ -49,10 +55,10 @@ const repeatText = (e) => ({
   monthly: `Every month on day ${new Date(e.start).getDate()}`, yearly: `Every year on ${fmtDay(e.start)}`,
 })[e.repeat];
 
-/** Every event between two times, with repeats worked out. */
-function occurrences(from, to, { hidden = false } = {}) {
+/** Every event between two times, with repeats worked out and deleted repeats left out. `events` looks at some of them only. */
+export function occurrences(from, to, { hidden = false, events = state.events } = {}) {
   const cals = new Map(state.calendars.map((c) => [c.id, c])), out = [];
-  for (const e of state.events) {
+  for (const e of events) {
     const c = cals.get(e.calendar), base = e.allDay ? startOfDay(e.start) : e.start;
     if (!c || !Number.isFinite(base) || (!hidden && c.visible === false)) continue;
     const span = dayDiff(lastDay(e), e.start), len = Math.max(0, e.end - e.start), step = STEPS[e.repeat];
@@ -79,6 +85,15 @@ const clashText = (list) => `Clashes with ${list.slice(0, 2).map((o) => `${o.e.t
 const Free = ({ list }) => html`<p class=${cx('free', list.length ? 'busy' : 'ok')}><${Icon} n=${list.length ? 'triangle-alert' : 'check'} size=${16} /><span>${list.length ? clashText(list) : 'You are free at this time'}</span></p>`;
 
 // --- changes -------------------------------------------------------------------------------------
+/** Deleted repeats after the first day of a series moves from one date to another: the same week, month or year stays deleted. */
+export function moveSkips(skip, repeat, from, to) {
+  if (!skip?.length || !STEPS[repeat]) return null;
+  const [unit, n] = STEPS[repeat], days = dayDiff(to, from);
+  if (unit === 'd') return skip.map((x) => toDateInput(addDays(fromInputs(x), days % n))); // every day: the date itself stays deleted
+  const months = (a, b) => { const x = new Date(a), y = new Date(b); return (x.getFullYear() - y.getFullYear()) * 12 + x.getMonth() - y.getMonth(); };
+  const later = Math.abs(days) < 28 * n ? 0 : Math.trunc(months(to, from) / n) * n;
+  return skip.map((x) => toDateInput(addMonths(to, months(fromInputs(x), from) - later)));
+}
 /** Move or resize what is on screen. A repeating event moves as a whole. */
 function reschedule(o, start, end) {
   const e = o.e;
@@ -89,7 +104,7 @@ function reschedule(o, start, end) {
   if (!shift && minutesOf(start) === minutesOf(o.start) && len === o.end - o.start) { toast(`${repeatText(e)}, so it cannot move to another day`); return; }
   const first = o.allDay ? addDays(startOfDay(e.start), shift) : onDay(addDays(startOfDay(e.start), shift), minutesOf(start));
   transact(start === o.start ? `Every repeat now ends at ${fmtTime(end)}` : `Every repeat moved to ${shift ? `${fmtWeekdayLong(start)}${o.allDay ? '' : ', '}` : ''}${o.allDay ? '' : fmtTime(start)}`, (t) => t.set('events', e.id, {
-    start: first, end: o.allDay ? addDays(first, dayDiff(end, start)) : first + len, ...(e.skip && { skip: e.skip.map((d) => toDateInput(addDays(fromInputs(d), shift))) }),
+    start: first, end: o.allDay ? addDays(first, dayDiff(end, start)) : first + len, ...(e.skip?.length && { skip: moveSkips(e.skip, e.repeat, e.start, first) }),
   }));
 }
 const shiftDays = (o, n) => n && reschedule(o, addDays(o.start, n), o.allDay ? addDays(o.end, n) : addDays(o.start, n) + (o.end - o.start));
@@ -112,14 +127,17 @@ function withAnswer(guests = [], status, email) {
 function answer(status, { event, message }) {
   const inv = message?.invite, key = event?.uid || inv?.uid;
   const e = event || (key && state.events.find((x) => x.uid === key));
-  const cal = e ? byId('calendars', e.calendar) : defaultCalendar(message?.account);
+  const cal = e ? byId('calendars', e.calendar) : defaultCalendar(message?.account) || firstCalendar(message?.account);
   if (!cal) return;
   const email = accountOf(message?.account || cal.account).email;
   const label = { yes: `Accepted. It is in your ${cal.name} calendar`, maybe: `Answered maybe. It is in your ${cal.name} calendar`, no: 'Declined. It stays in the calendar, crossed out' }[status];
   transact(label, (t) => {
-    const facts = inv && { title: inv.title, start: inv.start, end: inv.end, location: inv.location || '', online: !!inv.online, notes: inv.notes || '' };
-    if (e) t.set('events', e.id, { ...facts, response: status, guests: withAnswer(inv?.guests || e.guests, status, email) });
-    else t.add('events', { id: uid('e'), uid: key, calendar: cal.id, allDay: !!inv.allDay, ...facts, organizer: inv.organizer || message.from, guests: withAnswer(inv.guests, status, email), response: status, reminder: 10, repeat: inv.repeat || null });
+    const facts = inv && { title: inv.title, start: inv.start, end: inv.end, allDay: !!inv.allDay, location: inv.location || '', online: !!inv.online, notes: inv.notes || '', repeat: inv.repeat || null };
+    // `asked` keeps what the invitation said, so a newer one brings the organiser's changes and leaves your own alone.
+    const asked = facts && { ...facts, date: message.date || 0 }, news = facts && e?.asked && asked.date >= e.asked.date && Object.fromEntries(Object.entries(facts).filter(([k, v]) => v !== e.asked[k]));
+    if (e) t.set('events', e.id, { ...news, ...((news || (facts && !e.asked)) && { asked }), response: status, guests: withAnswer(e.guests?.length ? e.guests : inv?.guests, status, email) });
+    else t.add('events', { id: uid('e'), uid: key, calendar: cal.id, ...facts, asked, organizer: inv.organizer || message.from, guests: withAnswer(inv.guests, status, email), response: status, reminder: facts.allDay ? null : 10 });
+    if (status !== 'no' && cal.visible === false) t.set('calendars', cal.id, { visible: true }); // it says "it is in your calendar", so show it
     state.messages.filter((m) => m.invite && (m.id === message?.id || (key && m.invite.uid === key))).forEach((m) => t.set('messages', m.id, { invite: { ...m.invite, guests: withAnswer(m.invite.guests, status, email) } }));
   });
 }
@@ -199,38 +217,50 @@ function suggestedStart() {
 }
 const toDraft = (e) => ({
   id: e.id, title: e.title || '', allDay: !!e.allDay, sd: toDateInput(e.start), st: e.allDay ? '09:00' : toTimeInput(e.start), ed: toDateInput(e.allDay ? lastDay(e) : e.end), et: e.allDay ? '10:00' : toTimeInput(e.end),
-  repeat: STEPS[e.repeat] ? e.repeat : '', calendar: e.calendar, location: e.location || '', online: !!e.online, guests: e.guests || [], reminder: e.reminder == null ? '' : String(e.reminder), notes: e.notes || '',
+  repeat: STEPS[e.repeat] ? e.repeat : '', calendar: e.calendar, location: e.location || '', online: !!e.online, guests: e.guests || [], typing: '', reminder: e.reminder == null ? '' : String(e.reminder), notes: e.notes || '',
 });
 const timesOf = (d) => (!d.sd || !d.ed || (!d.allDay && (!d.st || !d.et)) ? null : d.allDay ? { start: fromInputs(d.sd), end: addDays(fromInputs(d.ed), 1) } : { start: fromInputs(d.sd, d.st), end: fromInputs(d.ed, d.et) });
 
-function openDraft(draft) {
+/** `first` is how the form looked before anything was typed. */
+function openDraft(draft, first = JSON.stringify(draft)) {
   // Closing by accident keeps the text: the toast brings the editor back.
-  const box = { draft, saved: false, first: JSON.stringify(draft) };
+  const box = { draft, saved: false, first };
   openDialog((close) => html`<${Editor} box=${box} close=${close} />`, {
     label: draft.id ? 'Edit event' : 'New event', width: 620, cls: 'cal-edit',
-    onClose: () => { if (!box.saved && JSON.stringify(box.draft) !== box.first) toast(draft.id ? 'Changes not saved' : 'Event not saved', { action: 'Keep editing', onAction: () => { openDraft(box.draft); } }); },
+    onClose: () => { if (!box.saved && JSON.stringify(box.draft) !== box.first) toast(draft.id ? 'Changes not saved' : 'Event not saved', { action: 'Keep editing', onAction: () => { openDraft(box.draft, first); } }); },
   });
 }
 const editEvent = (e) => openDraft(toDraft(e));
-/** Editor for a new event. partial: { title, start, end, allDay, guests, notes, location, online, calendar } */
-export function openEventEditor(partial = {}) {
-  const cal = byId('calendars', partial.calendar) || defaultCalendar(partial.account || undefined);
-  if (!cal) { toast('Add an account first, events are kept in its calendar'); return; }
+/** Editor for a new event. partial: { title, start, end, allDay, guests, notes, location, online, calendar }. `typed` means the person wrote some of it. */
+export function openEventEditor(partial = {}, typed = false) {
+  const cal = byId('calendars', partial.calendar) || defaultCalendar(partial.account || undefined) || firstCalendar(partial.account || undefined);
+  if (!cal) return;
   const start = partial.start || suggestedStart();
   openDraft(toDraft({
-    title: '', location: '', notes: '', reminder: 10, ...partial, id: undefined, calendar: cal.id, start, end: partial.end > start ? partial.end : start + 30 * MIN,
+    title: '', location: '', notes: '', reminder: partial.allDay ? null : 10, ...partial, id: undefined, calendar: cal.id, start, end: partial.end > start ? partial.end : start + 30 * MIN,
     guests: (partial.guests || []).filter((g) => g?.email && !mine(g)).map((g) => ({ name: g.name || '', email: g.email, status: 'waiting' })),
-  }));
+  }), typed ? '' : undefined);
 }
 
 function Editor({ box, close }) {
   const { state } = useApp();
-  const [d, setD] = useState(box.draft), [tried, setTried] = useState(false), form = useRef();
+  const [d, setD] = useState(box.draft), [tried, setTried] = useState(false), form = useRef(), guest = useRef(), length = useRef(null), reminder = useRef(!d.id && d.allDay && !d.reminder ? 'off' : null); // 'off': left out because of the whole day, 'chosen': picked here
   const put = (patch) => setD((x) => (box.draft = { ...x, ...patch }));
   const was = d.id && byId('events', d.id), t = timesOf(d), cal = byId('calendars', d.calendar) || defaultCalendar();
+  // The length survives while a date or time is half typed, when the field counts as empty. It is null when the end lies before the start.
+  if (t) { const len = d.allDay ? dayDiff(t.end, t.start) - 1 : t.end - t.start; length.current = len >= 0 ? len : null; }
   const moveStart = (patch) => { // the end follows the start
-    const next = { ...d, ...patch }, a = timesOf(d), b = timesOf({ ...next, ed: next.sd, et: next.st });
-    if (a && b && a.end >= a.start) { const len = d.allDay ? dayDiff(a.end, a.start) - 1 : a.end - a.start, end = d.allDay ? addDays(b.start, len) : b.start + len; Object.assign(patch, { ed: toDateInput(end), ...(!d.allDay && { et: toTimeInput(end) }) }); }
+    const next = { ...d, ...patch }, b = timesOf({ ...next, ed: next.sd, et: next.st }), len = length.current;
+    if (b && len !== null) { const end = d.allDay ? addDays(b.start, len) : b.start + len; Object.assign(patch, { ed: toDateInput(end), ...(!d.allDay && { et: toTimeInput(end) }) }); }
+    put(patch);
+  };
+  const setAllDay = (allDay) => {
+    const patch = { allDay };
+    // Ten minutes before midnight helps nobody. The usual reminder goes while the event lasts all day, unless it was chosen here.
+    if (reminder.current !== 'chosen' && d.reminder === (allDay ? '10' : '') && (allDay || reminder.current === 'off')) { patch.reminder = allDay ? '' : '10'; reminder.current = allDay ? 'off' : null; }
+    // An end at midnight belongs to the day before.
+    if (allDay && d.et === '00:00' && d.ed > d.sd) patch.ed = toDateInput(addDays(fromInputs(d.ed), -1));
+    if (!allDay && d.sd && d.ed === d.sd && d.et < d.st) patch.ed = toDateInput(addDays(fromInputs(d.ed), 1));
     put(patch);
   };
   const bad = {
@@ -244,9 +274,12 @@ function Editor({ box, close }) {
     setTried(true);
     const first = ['title', 'start', 'end'].find((k) => bad[k]);
     if (first) { form.current.querySelector(`[data-f="${first}"]`)?.focus(); return; }
-    const guests = d.guests, facts = { title: d.title.trim(), ...t, allDay: d.allDay, repeat: d.repeat || null, calendar: cal.id, location: d.location.trim(), online: d.online, guests, reminder: d.reminder === '' ? null : Number(d.reminder), notes: d.notes.trim() };
+    const typed = guest.current();
+    if (!typed) return;
+    const guests = [...d.guests, ...typed], facts = { title: d.title.trim(), ...t, allDay: d.allDay, repeat: d.repeat || null, calendar: cal.id, location: d.location.trim(), online: d.online, guests, reminder: d.reminder === '' ? null : Number(d.reminder), notes: d.notes.trim() };
     const acc = accountOf(cal.account);
     if (!was?.organizer) facts.organizer = guests.length ? { name: acc.name, email: acc.email } : null;
+    if (was?.skip?.length) facts.skip = d.repeat && d.repeat !== was.repeat ? was.skip : moveSkips(was.skip, d.repeat, was.start, t.start);
     box.saved = true;
     transact(was ? (d.repeat && was.repeat ? 'All repeats saved' : 'Event saved') : 'Event added', (x) => {
       if (was) x.set('events', was.id, facts); else x.add('events', { id: uid('e'), response: null, ...facts });
@@ -267,35 +300,48 @@ function Editor({ box, close }) {
         <${Field} label="Starts" for="ev-sd"><div class="dt"><input id="ev-sd" type="date" data-f="start" value=${d.sd} onInput=${(e) => moveStart({ sd: e.target.value })} />${!d.allDay && html`<input type="time" aria-label="Start time" value=${d.st} onInput=${(e) => moveStart({ st: e.target.value })} />`}</div>${err('start') && html`<small class="err" role="alert">${bad.start}</small>`}<//>
         <${Field} label="Ends" for="ev-ed"><div class="dt"><input id="ev-ed" type="date" data-f="end" value=${d.ed} min=${d.sd} aria-invalid=${err('end') ? 'true' : undefined} onInput=${(e) => put({ ed: e.target.value })} />${!d.allDay && html`<input type="time" aria-label="End time" value=${d.et} aria-invalid=${err('end') ? 'true' : undefined} onInput=${(e) => put({ et: e.target.value })} />`}</div>${err('end') && html`<small class="err" role="alert">${bad.end}</small>`}<//>
       </div>
-      <div class="ev-line"><label class="sw-row"><${Switch} on=${d.allDay} label="All day" onChange=${(v) => put({ allDay: v })} /><span aria-hidden="true">All day</span></label>
+      <div class="ev-line"><label class="sw-row"><${Switch} on=${d.allDay} label="All day" onChange=${setAllDay} /><span aria-hidden="true">All day</span></label>
         ${t && !d.allDay && !bad.end && html`<${Free} list=${clashes(t.start, t.end, (e) => e.id === d.id)} />`}</div>
       <div class="pair">
         <${Field} label="Repeat" for="ev-rep"><${Select} id="ev-rep" value=${d.repeat} onChange=${(v) => put({ repeat: v })} options=${[{ v: '', label: 'Does not repeat' }, ...Object.keys(STEPS).map((v) => ({ v, label: repeatText({ start: says.start, repeat: v }) }))]} /><//>
-        <${Field} label="Reminder" for="ev-rem"><${Select} id="ev-rem" value=${d.reminder} onChange=${(v) => put({ reminder: v })} options=${reminders.map((v) => ({ v, label: remindLabel(v) }))} /><//>
+        <${Field} label="Reminder" for="ev-rem"><${Select} id="ev-rem" value=${d.reminder} onChange=${(v) => { reminder.current = 'chosen'; put({ reminder: v }); }} options=${reminders.map((v) => ({ v, label: remindLabel(v) }))} /><//>
       </div>
       <div class="pair">
         <${Field} label="Place" for="ev-loc"><input id="ev-loc" type="text" autocomplete="off" value=${d.location} onInput=${(e) => put({ location: e.target.value })} /><//>
         <${Field} label="Calendar" for="ev-cal"><${Select} id="ev-cal" value=${d.calendar} options=${lists} onChange=${(v) => put({ calendar: v })} /><//>
       </div>
       <div class="ev-line"><label class="sw-row"><${Switch} on=${d.online} label="Online meeting" onChange=${(v) => put({ online: v })} /><span aria-hidden="true">Online meeting</span></label></div>
-      <${Guests} list=${d.guests} onChange=${(guests) => put({ guests })} />
+      <${Guests} list=${d.guests} onChange=${(guests) => put({ guests })} text=${d.typing} setText=${(typing) => put({ typing })} rest=${guest} />
       <${Field} label="Notes" for="ev-notes"><textarea id="ev-notes" rows="3" value=${d.notes} onInput=${(e) => put({ notes: e.target.value })}></textarea><//>
     </div>
     <footer class="dfoot">${was && html`<${Btn} kind="quiet" cls="del" icon="trash-2" onClick=${(ev) => { const r = ev.currentTarget.getBoundingClientRect(); box.saved = true; close(); removeEvent(was, was.start, fixed(r)); }}>Delete<//>`}<${Btn} onClick=${() => close()}>Cancel<//><${Btn} kind="solid" type="submit">Save<//></footer>
   </form>`;
 }
 
-function Guests({ list, onChange }) {
-  const [text, setText] = useState(''), [pick, setPick] = useState(0), [bad, setBad] = useState(false), input = useRef();
+/** `rest` gets a function for saving: what is still typed as a list of guests, or null when it is not clear who is meant. */
+function Guests({ list, onChange, text, setText, rest }) {
+  const { state } = useApp();
+  const [pick, setPick] = useState(0), [bad, setBad] = useState(false), input = useRef(), everyone = useMemo(() => knownPeople(state), [state.contacts, state.messages]);
   const have = new Set(list.map((g) => g.email.toLowerCase())), q = text.trim().toLowerCase();
-  const found = q ? knownPeople(state).filter((p) => !have.has(p.email.toLowerCase()) && `${p.name} ${p.email}`.toLowerCase().includes(q)).slice(0, 5) : [];
-  const add = (p) => { onChange([...list, { name: p.name || '', email: p.email, status: 'waiting' }]); setText(''); setPick(0); setBad(false); input.current?.focus(); };
-  const typed = () => {
+  const fits = q ? everyone.filter((p) => !have.has(p.email.toLowerCase()) && `${p.name} ${p.email}`.toLowerCase().includes(q)) : [], found = fits.slice(0, 5);
+  useEffect(() => { if (bad) (document.getElementById('ev-found') || input.current).scrollIntoView({ block: 'nearest' }); }, [bad]); // the choice is under the message
+  const asGuest = (p) => ({ name: p.name || '', email: p.email, status: 'waiting' });
+  const add = (p) => { onChange([...list, asGuest(p)]); setText(''); setPick(0); setBad(false); input.current?.focus(); };
+  const whole = () => { // a complete address: the guest, false for somebody already there, null for anything else
     const email = text.trim().replace(/[,;]+$/, '');
-    if (!email) return;
-    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) { setBad(true); return; }
-    if (have.has(email.toLowerCase())) { setText(''); return; }
-    add({ name: knownPeople(state).find((p) => p.email.toLowerCase() === email.toLowerCase())?.name, email });
+    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) return null;
+    return !have.has(email.toLowerCase()) && asGuest({ name: everyone.find((p) => p.email.toLowerCase() === email.toLowerCase())?.name, email });
+  };
+  const typed = () => { const p = whole(); if (p) add(p); else if (p === false) setText(''); else setBad(true); };
+  rest.current = () => {
+    const named = (l) => l.filter((p) => p.name?.toLowerCase() === q), p = whole();
+    if (!q || p === false || named(list).length) return [];
+    if (p) return [p];
+    // Only when one person can be meant. With several, a guess could invite the wrong one.
+    const exact = named(fits), one = exact.length === 1 ? exact : fits.length === 1 && ` ${fits[0].name} ${fits[0].email}`.toLowerCase().includes(` ${q}`) ? fits : null;
+    if (one) return one.map(asGuest);
+    setBad(true); input.current.focus();
+    return null;
   };
   const keys = (e) => {
     if (e.key === 'ArrowDown' && found.length) { e.preventDefault(); setPick((pick + 1) % found.length); }
@@ -310,31 +356,41 @@ function Guests({ list, onChange }) {
       <input ref=${input} id="ev-guests" type="text" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded=${String(found.length > 0)} aria-controls="ev-found" aria-activedescendant=${found[pick] ? `ev-found-${pick}` : undefined} aria-invalid=${bad ? 'true' : undefined} placeholder=${list.length ? '' : 'Name or email address'} value=${text} onInput=${(e) => { setText(e.target.value); setPick(0); setBad(false); }} onKeyDown=${keys} onBlur=${() => { if (text.includes('@')) typed(); }} />
     </div>
     ${found.length > 0 && html`<div class="found" id="ev-found" role="listbox" aria-label="People">${found.map((p, i) => html`<button type="button" key=${p.email} id=${`ev-found-${i}`} role="option" tabindex="-1" aria-selected=${String(i === pick)} class=${i === pick ? 'on' : ''} onMouseDown=${(e) => e.preventDefault()} onClick=${() => add(p)}><${Avatar} person=${p} size=${26} /><span class="clip">${p.name || p.email}</span><small class="clip">${p.name ? p.email : ''}</small></button>`)}</div>`}
-    ${bad && html`<small class="err" role="alert">Enter a full address, such as name@company.example</small>`}</div>`;
+    ${bad && html`<small class="err" role="alert">Choose a person from the list, or enter a full address such as name@company.example</small>`}</div>`;
 }
 
 /** Small form shown where someone clicked or dragged in the calendar. */
-function QuickNew({ span, close }) {
+function QuickNew({ span, box, close }) {
   const { state } = useApp();
-  const [title, setTitle] = useState(''), [st, setSt] = useState(toTimeInput(span.start)), [et, setEt] = useState(toTimeInput(span.end)), [calendar, setCalendar] = useState(defaultCalendar()?.id), [bad, setBad] = useState('');
-  const day = toDateInput(span.start), later = span.allDay || toDateInput(span.end) !== day;
-  const start = span.allDay ? span.start : fromInputs(day, st), end = span.allDay ? span.end : fromInputs(later ? toDateInput(span.end) : day, et);
-  const full = () => { close(); openEventEditor({ title: title.trim(), start, end, calendar, allDay: span.allDay }); };
+  const [title, setTitle] = useState(''), [st, setSt] = useState(toTimeInput(span.start)), [et, setEt] = useState(toTimeInput(span.end)), [calendar, setCalendar] = useState(defaultCalendar()?.id), [bad, setBad] = useState(''), length = useRef(span.end - span.start);
+  // The form shows one day. Only an end at midnight belongs to the next one.
+  const day = toDateInput(span.start), midnight = addDays(startOfDay(span.start), 1), endAt = (v) => (v === '00:00' ? midnight : fromInputs(day, v));
+  const start = span.allDay ? span.start : fromInputs(day, st), end = span.allDay ? span.end : endAt(et);
+  const draft = { title: title.trim(), start, end, calendar, allDay: span.allDay };
+  box.draft = title.trim() ? { ...draft, ...(!(st && et && end >= start) && { start: span.start, end: span.end }) } : null;
+  const full = () => { box.done = true; close(); openEventEditor(draft, !!title.trim()); };
   const save = (e) => {
     e.preventDefault();
     if (!title.trim()) { setBad('Give the event a title'); return; }
-    if (!st || !et || end < start) { setBad('It ends before it starts'); return; }
+    if (!st || !et || end < start) { setBad(st && et ? 'It ends before it starts' : 'Choose a start and an end time'); return; }
+    box.done = true;
     transact('Event added', (t) => {
       t.add('events', { id: uid('e'), calendar, title: title.trim(), start, end, allDay: !!span.allDay, location: '', online: false, notes: '', guests: [], organizer: null, response: null, reminder: span.allDay ? null : 10, repeat: null });
       if (byId('calendars', calendar)?.visible === false) t.set('calendars', calendar, { visible: true });
     });
     close();
   };
-  const move = (v) => { const len = end - start, a = v && fromInputs(day, v); setSt(v); if (a && len >= 0 && sameDay(a, a + len)) setEt(toTimeInput(a + len)); };
+  // The end follows the start. The length is remembered, because a half typed time counts as empty or is a wrong one for a moment.
+  const move = (v) => {
+    const a = v && fromInputs(day, v);
+    setSt(v); setBad('');
+    if (a && length.current >= 0) setEt(toTimeInput(Math.min(a + length.current, midnight))); else if (a && et) length.current = end - a;
+  };
+  const moveEnd = (v) => { setEt(v); setBad(''); if (v && st) length.current = endAt(v) - start; };
   return html`<form class="quick" onSubmit=${save} novalidate>
     <input type="text" data-autofocus aria-label="Title" autocomplete="off" placeholder="Add a title" value=${title} aria-invalid=${bad && !title.trim() ? 'true' : undefined} onInput=${(e) => { setTitle(e.target.value); setBad(''); }} />
     <p><${Icon} n="clock" size=${16} /><span>${span.allDay ? whenText(span) : fmtDateLong(span.start)}</span></p>
-    ${!span.allDay && html`<div class="dt"><input type="time" aria-label="Start time" value=${st} onInput=${(e) => move(e.target.value)} /><span>to</span><input type="time" aria-label="End time" value=${et} onInput=${(e) => { setEt(e.target.value); setBad(''); }} /></div>`}
+    ${!span.allDay && html`<div class="dt"><input type="time" aria-label="Start time" value=${st} onInput=${(e) => move(e.target.value)} /><span>to</span><input type="time" aria-label="End time" value=${et} onInput=${(e) => moveEnd(e.target.value)} /></div>`}
     <${Select} label="Calendar" value=${calendar} onChange=${setCalendar} options=${state.calendars.map((c) => ({ v: c.id, label: c.name }))} />
     ${bad && html`<small class="err" role="alert">${bad}</small>`}
     <footer><${Btn} small kind="quiet" onClick=${full}>More options<//><${Btn} small kind="solid" type="submit">Save<//></footer>
@@ -342,7 +398,11 @@ function QuickNew({ span, close }) {
 }
 function quickNew(span, rect, done = () => {}) {
   if (!state.calendars.length || matchMedia(PHONE).matches) { done(); openEventEditor(span); return; }
-  openPopover(beside(fixed(rect), 300), (close) => html`<${QuickNew} span=${span} close=${close} />`, { label: 'New event', width: 300, cls: 'cal-pop', onClose: done });
+  const box = {}; // a title survives a stray click, like the text in the full editor
+  openPopover(beside(fixed(rect), 300), (close) => html`<${QuickNew} span=${span} box=${box} close=${close} />`, { label: 'New event', width: 300, cls: 'cal-pop', onClose: () => {
+    done();
+    if (box.draft && !box.done) toast('Event not saved', { action: 'Keep editing', onAction: () => openEventEditor(box.draft, true) });
+  } });
 }
 
 // --- shared pieces of the views ------------------------------------------------------------------
@@ -642,12 +702,12 @@ const paged = (mode, date, n) => (mode === 'month' ? addMonths(date, n) : addDay
 let opened = false;
 export function CalendarView() {
   const { state, ui } = useApp();
-  const phone = useMedia(PHONE), narrow = useMedia(DRAWER), ws = Number(state.settings.weekStart);
+  const phone = useMedia(PHONE), narrow = useMedia(DRAWER), brief = useMedia('(max-width: 1239px)'), ws = Number(state.settings.weekStart);
   // Seven columns are cramped on a medium screen, so there the first look is the work week.
   if (!opened) { opened = true; if (narrow && ui.calMode === 'week' && new Date(ui.calDate).getDay() % 6) ui.calMode = 'workweek'; }
   const mode = phone ? { week: 'days3', workweek: 'days3' }[ui.calMode] || ui.calMode : ui.calMode === 'days3' ? 'workweek' : ui.calMode;
-  const date = ui.calDate, days = daysOf(mode, date, ws), month = narrow ? 'short' : 'long';
-  const title = mode === 'month' ? fmtMonth(date) : mode === 'day' ? new Intl.DateTimeFormat(undefined, { weekday: month, day: 'numeric', month, ...(!narrow && { year: 'numeric' }) }).format(date) : narrow && new Date(days[0]).getMonth() !== new Date(days.at(-1)).getMonth() ? `${fmtDay(days[0])} – ${fmtDay(days.at(-1))}` : range(days[0], days.at(-1), { day: 'numeric', month, ...(!narrow && { year: 'numeric' }) });
+  const date = ui.calDate, days = daysOf(mode, date, ws), month = brief ? 'short' : 'long';
+  const title = mode === 'month' ? new Intl.DateTimeFormat(undefined, { month, year: 'numeric' }).format(date) : mode === 'day' ? new Intl.DateTimeFormat(undefined, { weekday: month, day: 'numeric', month, ...(!brief && { year: 'numeric' }) }).format(date) : brief && new Date(days[0]).getMonth() !== new Date(days.at(-1)).getMonth() ? `${fmtDay(days[0])} – ${fmtDay(days.at(-1))}` : range(days[0], days.at(-1), { day: 'numeric', month, ...(!brief && { year: 'numeric' }) });
   const go = (n) => setUI({ calDate: paged(mode, date, n) }), unit = { day: 'day', days3: '3 days', month: 'month', agenda: '30 days' }[mode] || 'week';
   const inView = new Set(days), shown = (d) => (mode === 'month' ? sameDay(d, date) : mode === 'agenda' ? sameDay(d, date) : inView.has(d));
   const now = days.some((d) => sameDay(d, Date.now())) && (mode !== 'month' || startOfMonth(date) === startOfMonth());
@@ -672,7 +732,7 @@ export function InviteCard({ message }) {
   const inv = message.invite;
   if (!inv) return null;
   const own = state.events.find((e) => inv.uid && e.uid === inv.uid), host = inv.organizer || message.from, asked = !mine(host);
-  const guests = inv.guests || [], status = known(own?.response || guests.find(mine)?.status), cal = (own && byId('calendars', own.calendar)) || defaultCalendar(message.account);
+  const guests = inv.guests || [], said = known(own?.response || guests.find(mine)?.status), status = own || said === 'no' ? said : 'waiting', cal = (own && byId('calendars', own.calendar)) || defaultCalendar(message.account);
   const same = (e) => !!inv.uid && e.uid === inv.uid, busy = inv.allDay ? [] : clashes(inv.start, inv.end, same);
   const seen = guests.filter((g) => g.email !== host.email).sort((a, b) => mine(b) - mine(a)), first = seen.slice(0, 4);
   return html`<section class="cal-inv" aria-label=${`Invitation: ${inv.title}`} style=${{ '--c': cal?.color }}><div class="in">
@@ -711,7 +771,7 @@ const reminded = new Set();
 export function checkReminders() {
   const now = Date.now(), since = checked;
   checked = now;
-  if (!state?.settings.notifications) return;
+  if (!state) return; // each event has its own reminder, "none" included; the setting is about new mail
   const ahead = Math.max(0, ...state.events.map((e) => Number(e.reminder) || 0)) * MIN;
   for (const o of occurrences(since - DAY, now + ahead + MIN, { hidden: true })) {
     const at = o.start - Number(o.e.reminder) * MIN, id = `${o.key}/${at}`;

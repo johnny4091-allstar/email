@@ -44,9 +44,23 @@ export const Tag = ({ category, onRemove }) => category && html`<span class="tag
 export function Switch({ on, onChange, label, id }) {
   return html`<button type="button" id=${id} role="switch" class="switch" aria-checked=${String(!!on)} aria-label=${label} onClick=${() => onChange(!on)}><i></i></button>`;
 }
+/**
+ * Arrow keys for tabs and option groups: they go to the next choice and take it. Put this on the element around the buttons,
+ * and give only the chosen button tabindex 0, so Tab passes the group in one step.
+ */
+export function arrows(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const all = [...e.currentTarget.querySelectorAll('button:not([disabled])')], i = all.indexOf(e.target.closest('button'));
+  const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+  if (i < 0 || to === undefined) return;
+  e.preventDefault(); e.stopPropagation();
+  const next = all.at(to % all.length);
+  next.focus(); next.click();
+}
 /** options: [{ v, label, icon? }] */
 export function Segmented({ value, options, onChange, label }) {
-  return html`<div class="seg" role="radiogroup" aria-label=${label}>${options.map((o) => html`<button type="button" key=${o.v} role="radio" aria-checked=${String(o.v === value)} class=${o.v === value ? 'on' : ''} onClick=${() => onChange(o.v)}>${o.icon && html`<${Icon} n=${o.icon} size=${16} />`}${o.label}</button>`)}</div>`;
+  const at = Math.max(0, options.findIndex((o) => o.v === value));
+  return html`<div class="seg" role="radiogroup" aria-label=${label} onKeyDown=${arrows}>${options.map((o, i) => html`<button type="button" key=${o.v} role="radio" tabindex=${i === at ? 0 : -1} aria-checked=${String(o.v === value)} class=${o.v === value ? 'on' : ''} onClick=${() => onChange(o.v)}>${o.icon && html`<${Icon} n=${o.icon} size=${16} />`}${o.label}</button>`)}</div>`;
 }
 /** options: [{ v, label }] */
 export function Select({ value, options, onChange, label, id, ...rest }) {
@@ -81,18 +95,29 @@ export function Side({ label, children, cls }) {
     if (!drawer || !ui.drawer) return;
     const back = document.activeElement;
     ref.current?.focus();
-    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); setUI({ drawer: false }); } };
-    document.addEventListener('keydown', esc, true);
-    return () => { document.removeEventListener('keydown', esc, true); back?.focus?.(); };
+    const keys = (e) => {
+      if (layers.length) return; // a menu or dialog opened from the drawer has its own keys
+      if (e.key === 'Escape') { e.stopPropagation(); setUI({ drawer: false }); }
+      if (e.key !== 'Tab') return;
+      const all = stops(ref.current), now = document.activeElement, end = e.shiftKey ? all[0] : all.at(-1);
+      if (now === end || now === ref.current || !ref.current.contains(now)) { e.preventDefault(); (e.shiftKey ? all.at(-1) : all[0])?.focus(); }
+    };
+    document.addEventListener('keydown', keys, true);
+    return () => { document.removeEventListener('keydown', keys, true); back?.focus?.(); };
   }, [drawer, ui.drawer]);
   return html`${drawer && open && html`<div class="scrim" onClick=${() => setUI({ drawer: false })}></div>`}
-    <aside ref=${ref} tabindex="-1" class=${cx('side', drawer && 'drawer', open && 'open', cls)} aria-label=${label} hidden=${!open}>${children}</aside>`;
+    <aside ref=${ref} tabindex="-1" class=${cx('side', drawer && 'drawer', open && 'open', cls)} aria-label=${label} role=${drawer && open ? 'dialog' : undefined} aria-modal=${drawer && open ? 'true' : undefined} hidden=${!open}>${children}</aside>`;
 }
 
 // --- layers: menus, popovers, dialogs, toasts -----------------------------------------------------
 let layers = [], toasts = [], seq = 0;
 const heard = new Set();
 const bump = () => heard.forEach((f) => f());
+/** What Tab stops at inside an element. */
+const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[contenteditable="true"],[tabindex="0"]';
+const stops = (el) => [...el.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent && x.tabIndex >= 0);
+/** The keyboard belongs in the topmost layer. When what had the focus is gone, put it back there. */
+const refocus = () => { const top = layers.at(-1); if (top?.el && document.activeElement === document.body) top.el.focus({ preventScroll: true }); };
 const closeLayer = (id, value) => {
   const l = layers.find((x) => x.id === id);
   if (!l) return;
@@ -133,23 +158,26 @@ export const confirmDialog = ({ title, text, ok = 'OK', danger }) => new Promise
 export const promptDialog = ({ title, label, value = '', ok = 'Save', placeholder }) => new Promise((res) => openDialog((close) => {
   const send = (e) => { e.preventDefault(); const v = e.target.elements.answer.value.trim(); if (v) close(v); };
   return html`<${DialogHead} title=${title} onClose=${() => close(null)} />
-  <form onSubmit=${send}><div class="dbody"><${Field} label=${label} for="answer"><input id="answer" name="answer" data-autofocus autocomplete="off" defaultValue=${value} value=${value} placeholder=${placeholder} /><//></div>
+  <form onSubmit=${send}><div class="dbody"><${Field} label=${label} for="answer"><input id="answer" name="answer" data-autofocus autocomplete="off" defaultValue=${value} placeholder=${placeholder} /><//></div>
   <footer class="dfoot"><${Btn} onClick=${() => close(null)}>Cancel<//><${Btn} kind="solid" type="submit">${ok}<//></footer></form>`;
 }, { label: title, width: 420, onClose: (v) => res(typeof v === 'string' ? v : null) }));
 
-/** toast('Archived', { action: 'Undo', onAction, icon, ms }); returns a function that closes it. `more` is a second action: { label, onClick }. */
-export function toast(text, { action, onAction, more, icon, ms = 6000 } = {}) {
+/**
+ * toast('Archived', { action: 'Undo', onAction, icon, ms }); returns a function that closes it. `more` is a second action: { label, onClick }.
+ * With `hold` it stays for its whole time, however many others follow.
+ */
+export function toast(text, { action, onAction, more, icon, ms = 6000, hold = false } = {}) {
   const id = ++seq;
-  const gone = () => { toasts = toasts.filter((t) => t.id !== id); bump(); };
+  const gone = () => { toasts = toasts.filter((t) => t.id !== id); bump(); setTimeout(refocus); };
   // One at a time where they would cover what you are doing.
   const keep = layers.some((l) => l.kind === 'dialog') || matchMedia(PHONE).matches ? 0 : 2;
-  toasts = [...(keep ? toasts.slice(-keep) : []), { id, text, action, icon, act: () => { gone(); onAction?.(); }, more: more && { label: more.label, act: () => { gone(); more.onClick(); } } }];
+  const room = new Set([...toasts.filter((t) => t.hold), ...(keep ? toasts.filter((t) => !t.hold).slice(-keep) : [])]);
+  toasts = [...toasts.filter((t) => room.has(t)), { id, text, action, icon, hold, act: () => { gone(); onAction?.(); }, more: more && { label: more.label, act: () => { gone(); more.onClick(); } } }];
   bump();
   setTimeout(gone, ms);
   return gone;
 }
 
-const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[contenteditable="true"],[tabindex="0"]';
 function Layer({ l }) {
   const ref = useRef(), close = useCallback((v) => closeLayer(l.id, v), [l.id]);
   const [trail, setTrail] = useState([]);
@@ -164,14 +192,31 @@ function Layer({ l }) {
     el.style.top = `${y}px`;
   }, [l, trail]);
   useLayoutEffect(() => {
-    const el = ref.current, first = el.querySelector('[data-autofocus]') || (l.kind === 'dialog' ? el : el.querySelector(FOCUSABLE)) || el;
+    l.el = ref.current;
+    if (l.kind === 'menu') return;
+    // A button often goes away with what it deleted. The focus then moves to its neighbour, or to the dialog itself.
+    const el = ref.current, buttons = () => stops(el).filter((x) => x.localName === 'button');
+    let was = null;
+    const seen = (e) => { const b = e.target.closest('button'); was = b && { i: buttons().indexOf(b), home: (b.closest('li') || b).parentElement }; };
+    const check = () => {
+      if (document.activeElement !== document.body || layers.at(-1)?.id !== l.id) return;
+      const near = was && was.home !== el && was.home.isConnected && buttons();
+      (near && near[Math.min(was.i, near.length - 1)] || el).focus({ preventScroll: true });
+    };
+    const watch = new MutationObserver(() => { check(); requestAnimationFrame(check); }); // a button that is only switched off loses the focus a moment later
+    el.addEventListener('focusin', seen);
+    watch.observe(el, { childList: true, subtree: true, attributeFilter: ['disabled'] });
+    return () => { el.removeEventListener('focusin', seen); watch.disconnect(); };
+  }, [l]);
+  useLayoutEffect(() => {
+    const el = ref.current, first = el.querySelector('[data-autofocus]') || (l.kind === 'dialog' ? el : stops(el)[0]) || el;
     first.focus({ preventScroll: true });
     if (first.matches('input[data-autofocus]')) first.select();
   }, [l, trail]);
   const onKeyDown = (e) => {
     if (!ref.current) return; // a handler inside already closed this layer
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); trail.length ? setTrail(trail.slice(0, -1)) : close(); return; }
-    const all = [...ref.current.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent), i = all.indexOf(document.activeElement);
+    const all = stops(ref.current), i = all.indexOf(document.activeElement);
     if (l.kind === 'menu' && !e.target.matches('input')) {
       const go = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
       if (go !== undefined) { e.preventDefault(); all.at(go % all.length)?.focus(); }
@@ -195,13 +240,18 @@ function Layer({ l }) {
         <span>${it.label}${it.hint && html`<small>${it.hint}</small>`}</span>
         ${it.checked ? html`<${Icon} n="check" size=${16} />` : it.items ? html`<${Icon} n="chevron-right" size=${16} />` : it.kbd ? html`<kbd>${it.kbd}</kbd>` : null}
       </button>`)}`;
-  if (l.kind === 'dialog') return html`<div class="modal" onMouseDown=${(e) => { if (e.target === e.currentTarget) close(); }}><section ref=${ref} tabindex="-1" role="dialog" aria-modal="true" aria-label=${l.label} class=${cx('dialog', l.cls)} style=${{ maxWidth: l.width || 560 }} onKeyDown=${onKeyDown}>${body}</section></div>`;
+  if (l.kind === 'dialog') return html`<div class="modal" onMouseDown=${(e) => { if (e.target !== e.currentTarget) return; e.preventDefault(); close(); }}><section ref=${ref} tabindex="-1" role="dialog" aria-modal="true" aria-label=${l.label} class=${cx('dialog', l.cls)} style=${{ maxWidth: l.width || 560 }} onKeyDown=${onKeyDown}>${body}</section></div>`;
   return html`<div class="catch" onMouseDown=${() => close()} onContextMenu=${(e) => { e.preventDefault(); close(); }}></div><div ref=${ref} tabindex="-1" class=${cx(l.kind === 'menu' ? 'menu' : 'pop', l.cls)} role=${l.kind === 'menu' ? 'menu' : 'dialog'} aria-label=${l.label} style=${{ width: l.width }} onKeyDown=${onKeyDown}>${body}</div>`;
 }
 /** Rendered once by main.js. */
 export function Layers() {
   const [, tick] = useReducer((n) => n + 1, 0);
-  useEffect(() => { heard.add(tick); return () => heard.delete(tick); }, []);
+  useEffect(() => {
+    // Keys pressed inside a layer stay there. Escape from anywhere else, such as a notice, closes the topmost one.
+    const esc = (e) => { if (e.key === 'Escape' && layers.length) { e.preventDefault(); e.stopPropagation(); closeLayer(layers.at(-1).id); } };
+    heard.add(tick); document.addEventListener('keydown', esc);
+    return () => { heard.delete(tick); document.removeEventListener('keydown', esc); };
+  }, []);
   // Dialog content reads the store, so redraw it when the store changes.
   useApp();
   return html`${layers.map((l) => html`<${Layer} key=${l.id} l=${l} />`)}

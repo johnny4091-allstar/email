@@ -9,7 +9,8 @@ export const plain = (html = '') => String(html)
   .replace(/\s+/g, ' ').trim();
 
 const textCache = new WeakMap();
-const bodyOf = (m) => { let t = textCache.get(m); if (t === undefined) textCache.set(m, t = plain(m.html)); return t; };
+/** The words of a message, or its first lines while the rest has not arrived. */
+export const bodyOf = (m) => { let t = textCache.get(m); if (t === undefined) textCache.set(m, t = m.html == null ? m.preview || '' : plain(m.html)); return t; };
 
 const KEYS = 'from|to|cc|subject|in|folder|label|category|account|filename|has|is|before|after|since|on|older_than|newer_than';
 const BARE = new RegExp(`^(?:${KEYS}):$`, 'i');

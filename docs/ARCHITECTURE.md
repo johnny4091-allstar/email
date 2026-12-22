@@ -39,8 +39,8 @@ host = {
   // One call is one transaction. Each statement: { sql, params }. Returns one { rows, changes, lastId } per statement.
   // Values: string, number, null, Uint8Array. SQLite with FTS5.
   db: { run(statements) },
-  // Used by the net and tls stand-ins on Android; on Windows the engine uses Node's own modules.
-  net: { connect({ host, port, tls, servername }, { onData, onEnd, onError }) },  // -> { write(bytes), startTls(servername), end() }
+  // Android only, used by nothing but engine/host/shims (stand-ins for Node's net and tls). On Windows the engine uses Node's own modules.
+  net: { connect({ host, port, tls, servername }, { data, end, error, sent }) },  // -> { opened, listen, write, startTls, seen, end, destroy }
   http(url, { method, headers, body, timeout, redirect }),  // -> { status, headers, body: Uint8Array }; https only, except 127.0.0.1
   secrets: { get(key), set(key, value), remove(key) },   // encrypted by the operating system
   files: {
@@ -52,8 +52,11 @@ host = {
   googleToken({ email, scopes, ask }),  // Android only: a Google access token from the phone's own account chooser,
                                  // -> { accessToken, email, expires }. ask = false never shows anything and may fail with 'signin'
   services,                      // config/services.json: client ids, and in tests the addresses of the test provider
+  cancelSignIn(),                // stops the one that waits for the browser
   redirectFor(provider),         // the redirect address registered for this platform
-  resolve(name, type),           // DNS: 'MX' | 'SRV' -> records, [] when unavailable
+  resolve(name, type),           // DNS: 'MX' | 'SRV' | 'TXT' | 'A' | 'AAAA' -> records as Node gives them, [] when unavailable
+  wakeAt(key, at | null),        // every part may name one time at which it has work (scheduled mail, a snooze that ends, a reminder).
+                                 // Then, also after a restart, comes the event 'wake' with { keys }. Listen for it while the part is made, not in start()
   notify({ id, title, body, account, message, actions }), dismiss(id), badge(count),
   openExternal(url),             // https and mailto only
   online(),                      // sync; and events: host.on('online' | 'offline' | 'resume', fn)
@@ -63,7 +66,7 @@ host = {
 
 ## Protocol between interface and engine
 
-`backend.call(method, params)` returns a promise. Errors carry `code` and a sentence fit to show.
+`backend.call(method, params)` returns a promise. Errors carry `code`, a sentence fit to show, and sometimes `reason` and `help { label, url, steps }`.
 `backend.on(event, fn)` listens.
 
 ### Data
@@ -98,24 +101,31 @@ What a commit means for the server:
 | --- | --- |
 | `body { id }` | `{ html, text, designed, attachments, invite, headers }`, from the device or the server |
 | `older { account, folder }` | loads older messages, sent as `patch`; `{ more }` |
-| `search { query, account, folder }` | `{ ids, more }`; device first, then the server. New hits arrive as `patch` |
+| `search { query, account, folder, limit, after, stop }` | `{ ids, messages, more, searching, failed? }` from the device; what the server finds follows as the event `search`. A search replaced by the next one ends with the code `cancelled` |
+| `people { query, limit }` | people from mail and contacts: `[{ name, email, contact, got, sent, last }]` |
 | `sync { account? }` | checks for mail now |
-| `discover { email }` | how to connect: `{ provider, auth: 'oauth'\|'password', imap, smtp, dav, guessed, help }` |
+| `providers { }` | what each provider in the picker needs here: `{ [id]: { auth, signIn, password, cannot, listed } }` |
+| `discover { email, provider? }` | how to connect: `{ email, provider, name, auth: 'oauth'\|'password'\|'none', signIn, password, cannot, imap, smtp, dav, savesSent, guessed, source, help, appPassword, bridge, moved, others }`. `guessed` servers must be shown to the person and passed back to `test` and `addAccount` |
+| `cancelDiscover { }`, `cancelSignIn { ticket? }` | |
 | `signIn { provider, email }` | runs the provider's sign-in; `{ ticket, email, name }` |
-| `test { email, user, password \| ticket, imap, smtp }` | checks both servers; `{ ok }` or which one failed and why |
-| `addAccount { … }` | saves it and starts the first sync; `{ id }` |
-| `updateAccount`, `removeAccount { id }` | |
+| `test { provider, email, user, password \| ticket, imap, smtp }` | logs in to both servers; `{ ok: true, user, imap, smtp, fingerprint? }` or `{ ok: false, where, server, code, reason, message, help, moved? }` |
+| `addAccount { email, provider, user, password \| ticket, name, label, color, imap, smtp, dav, sync: { days \| range, calendar, contacts } }` | saves it and starts the first sync; `{ id, needs }`: what to ask for next with `allow` |
+| `allow { id, calendar, contacts, settings }` | asks the provider for more; `{ calendar, contacts, settings }` |
+| `signInAgain { id, password?, user?, imap?, smtp? }` | `{ ok, needs }` |
+| `updateAccount { id, imap, smtp, user, password, dav, sync }`, `removeAccount { id }` | `{ ok, needs }`, `{ ok }` |
 | `attach { }` / `attachData { name, type, bytes }` | files for a draft: `[{ id, name, type, size }]` |
 | `openFile`, `saveFile`, `shareFile { message, attachment }` | hands it to the system |
 | `fileData { message, attachment }` | a `blob`-ready copy, for pictures and previews |
 | `remotePicture { url }` | fetched without cookies or referrer, after the person allows it |
 | `invite { message, response, comment }` | answers an invitation |
-| `unsubscribe { message }` | one-click or by mail |
-| `runRule { rule }` | |
+| `unsubscribe { message }` | `{ done: true, by: 'web'\|'mail'\|'earlier' }`, or `{ done: false, url }`: open it after asking |
+| `runRule { rule }` | over all mail on the device; `{ ops, matched, unknown }`. The ops, with `old` values, are already applied: record them for Undo |
+| `notificationAction { message, action }` | `archive`, `delete` or `read`, from a button in a notification |
 
 ### Events
 
 `patch { ops }`, `status { account, state: 'idle'|'syncing'|'offline'|'signin'|'error', text, progress }`, `toast { text }`,
+`counts { [account]: { [folder]: { unread, total } } }`, `search { query, account, folder, ids, messages, more, done, failed }`,
 `open { message }` (a notification was tapped), `compose { to, cc, subject, body, attachments }` (a mailto link or a share).
 
 ## Rules everyone keeps

@@ -1,6 +1,6 @@
 // Rules for arriving mail: { id, name, on, match: 'all'|'any', stop, when: [{ field, op, value }], then: [{ do, value }] }
 // No DOM and no store, so it can be unit tested.
-import { plain } from './search.js';
+import { bodyOf } from './search.js';
 
 export const FIELDS = [
   { id: 'from', label: 'Sender', ops: ['contains', 'is', 'excludes'] },
@@ -27,7 +27,7 @@ function values(m, field) {
   if (field === 'from') return person(m.from);
   if (field === 'to') return [...(m.to || []), ...(m.cc || [])].flatMap(person);
   if (field === 'subject') return [(m.subject || '').toLowerCase()];
-  if (field === 'body') return [plain(m.html).toLowerCase()];
+  if (field === 'body') return [bodyOf(m).toLowerCase()];
   if (field === 'account') return [m.account];
   return [];
 }

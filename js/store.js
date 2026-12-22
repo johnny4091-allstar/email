@@ -1,6 +1,7 @@
 // One store for the whole app: persisted data in `state`, screen state in `ui`.
 // Data changes go through transact(), which records how to reverse them, so every action gets Undo for free.
 import { useEffect, useReducer } from '../vendor/preact-htm.js';
+import { strays } from './select.js';
 
 const KEY = 'aerogram-preview', VERSION = 1;
 export const uid = (p = 'x') => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -11,11 +12,13 @@ export const ui = {
   loc: { account: 'all', folder: 'inbox' }, // what the message list shows; may also hold { category }
   thread: null,              // open conversation id
   picked: [],                // conversation ids ticked in the list
+  kept: null,                // messages of the conversation opened in a filtered list or a search: it stays in that list (see select.js)
   tab: 'focused',            // focused | other, or a tab id when settings.inboxStyle is 'tabs'
   filter: 'all',             // all | unread | flagged | attachments | mentions
   sort: 'date',              // date | from | subject | size
   sortDir: -1,
   query: '',                 // search text; non-empty shows results in place of the folder
+  before: null,              // where the search started, when it was pointed at another account
   reading: false,            // phone: the reading pane covers the list
   drawer: false,             // narrow screens: the side pane is open
   composers: [],             // [{ id, draft, mode: 'open'|'min'|'max'|'inline', thread? }]
@@ -47,9 +50,56 @@ const save = () => {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, 250);
 };
+const isFull = (e) => /quota/i.test(e?.name || '') || e?.code === 22;
+const pack = (skip) => JSON.stringify({ v: VERSION, state }, skip);
+/** Leaves out files kept as text (attached and pasted pictures), so the words still fit when storage is full. */
+const wordsOnly = (key, v) => (typeof v !== 'string' || v.length < 20000 ? v : key === 'dataUrl' ? undefined : v.replace(/data:[\w/+.;=-]+,[^"')\s]{20000,}/g, ''));
+let lost = '';
+/** Write everything to this browser's storage now. Says so, once, when it no longer fits. */
 export function flush() {
   clearTimeout(saveTimer);
-  try { localStorage.setItem(KEY, JSON.stringify({ v: VERSION, state })); } catch { /* storage may be blocked or full */ }
+  let now = '';
+  try { localStorage.setItem(KEY, pack()); } catch (e) {
+    if (!isFull(e)) return; // storage is switched off here: the preview works without it
+    now = 'Attached pictures';
+    try { localStorage.setItem(KEY, pack(wordsOnly)); } catch { now = 'Your latest changes'; }
+  }
+  if (now && now !== lost) onToast(`This browser has no room left. ${now} will be gone when you close the page.`, { icon: 'triangle-alert', ms: 20000 });
+  const news = now !== lost;
+  lost = now;
+  if (news) notify(); // whoever shows "Saved" looks again
+}
+/** False while something in the mailbox is not in storage, because there was no room for it. */
+export const isSaved = () => !lost;
+
+// What the views count on. A saved copy may be damaged or come from an older version: each item is completed, or left out when there is nothing to go by.
+const text = (v, other = '') => (typeof v === 'string' ? v : other), list = (v) => (Array.isArray(v) ? v.filter((x) => x != null) : []);
+const person = (p) => ({ ...p, name: text(p?.name), email: text(p?.email) }), persons = (v) => list(v).filter((p) => typeof p === 'object').map(person);
+const moment = (v) => (Number.isFinite(v) ? v : 0);
+const MEND = {
+  accounts: (a) => text(a.email) && { ...a, label: text(a.label) || a.email, name: text(a.name) || a.email, folders: list(a.folders).filter((f) => f.id && text(f.name)) },
+  messages: (m) => ({ ...m, account: text(m.account), folder: ['scheduled', 'outbox'].includes(m.folder) && !Number.isFinite(m.sendAt) ? 'drafts' : text(m.folder, 'inbox'), thread: text(m.thread) || m.id, from: person(m.from), to: persons(m.to), cc: persons(m.cc), bcc: persons(m.bcc), subject: text(m.subject), html: m.html == null ? undefined : text(m.html), date: moment(m.date), categories: list(m.categories), attachments: list(m.attachments).filter((a) => typeof a === 'object').map((a) => ({ ...a, name: text(a.name, 'File'), size: moment(a.size) })) }),
+  categories: (c) => ({ ...c, name: text(c.name), color: text(c.color, '#475569') }),
+  contacts: (c) => ({ ...c, name: text(c.name), email: text(c.email), emails: list(c.emails), phones: list(c.phones), groups: list(c.groups) }),
+  calendars: (c) => ({ ...c, name: text(c.name), color: text(c.color, '#475569') }),
+  events: (e) => Number.isFinite(e.start) && { ...e, title: text(e.title), end: Number.isFinite(e.end) ? e.end : e.start, location: text(e.location), notes: text(e.notes), guests: persons(e.guests) },
+  taskLists: (l) => ({ ...l, name: text(l.name), color: text(l.color, '#475569') }),
+  tasks: (t) => ({ ...t, title: text(t.title) }),
+  rules: (r) => ({ ...r, name: text(r.name), when: list(r.when), then: list(r.then) }),
+  templates: (x) => ({ ...x, name: text(x.name), subject: text(x.subject), html: text(x.html) }),
+};
+function mend(saved, fresh) {
+  const out = { ...fresh, ...saved };
+  for (const c of new Set([...Object.keys(fresh).filter((k) => Array.isArray(fresh[k])), ...Object.keys(MEND)])) {
+    if (!Array.isArray(out[c])) { if (fresh[c]) out[c] = fresh[c]; else delete out[c]; continue; }
+    if (c !== 'arrived') out[c] = out[c].filter((x) => x && typeof x === 'object' && x.id).map((x) => (MEND[c] ? MEND[c](x) : x)).filter(Boolean);
+  }
+  if (!out.accounts?.length) return null;
+  const lostMail = new Set(strays(out));
+  out.messages = out.messages.map((m) => (lostMail.has(m) ? { ...m, folder: 'inbox' } : m));
+  out.settings = { ...fresh.settings };
+  for (const [k, v] of Object.entries(saved.settings || {})) if (!(k in fresh.settings) || typeof v === typeof fresh.settings[k]) out.settings[k] = v;
+  return out;
 }
 
 /** Load saved data, or start from the sample mailbox. `carried` is state handed over by a page reload. */
@@ -57,14 +107,14 @@ export function boot(sample, carried) {
   let saved = carried?.v === VERSION ? carried : null;
   if (!saved) try { saved = JSON.parse(localStorage.getItem(KEY)); } catch { /* no saved copy */ }
   const fresh = sample();
-  state = saved?.v === VERSION && saved.state?.accounts?.length ? { ...fresh, ...saved.state, settings: { ...fresh.settings, ...saved.state.settings } } : fresh;
+  state = (saved?.v === VERSION && saved.state && mend(saved.state, fresh)) || fresh;
   notify();
 }
 export const exportState = () => ({ v: VERSION, state });
 export function reset(sample) {
   state = sample();
   undoStack.length = 0;
-  Object.assign(ui, { loc: { account: 'all', folder: 'inbox' }, thread: null, picked: [], query: '', composers: [], filter: 'all', tab: 'focused' });
+  Object.assign(ui, { loc: { account: 'all', folder: 'inbox' }, before: null, thread: null, kept: null, picked: [], query: '', composers: [], filter: 'all', tab: 'focused', reading: false, drawer: false });
   flush(); notify();
 }
 
@@ -72,19 +122,23 @@ export function reset(sample) {
 const undoStack = [];
 let onToast = () => {};
 export const setToaster = (f) => { onToast = f; };
+let onUndone = () => {};
+/** Called after a change was taken back, to put right what that left behind. */
+export const setUndone = (f) => { onUndone = f; };
 
 /**
  * transact('Archived', t => { t.set('messages', id, { folder: 'archive' }) })
  *   t.set(collection, id, patch)   change fields of one item
  *   t.add(collection, item)        append an item (it needs an id)
  *   t.remove(collection, id)       delete an item
- * Collections: accounts messages categories contacts calendars events taskLists tasks rules templates.
+ * Collections: accounts messages categories contacts calendars events taskLists tasks rules templates blocked buckets.
  * With a label the change can be undone and shows a toast with Undo. Pass null for silent changes
  * (autosave, mark as read on open). { quiet: true } keeps Undo but shows no toast.
  */
+const OPTIONAL = ['buckets']; // newer than some saved copies
 export function transact(label, fn, { quiet = false } = {}) {
   const ops = [];
-  const col = (c) => { if (!Array.isArray(state[c])) throw new Error(`No collection "${c}"`); return state[c]; };
+  const col = (c) => { if (!Array.isArray(state[c])) { if (!OPTIONAL.includes(c)) throw new Error(`No collection "${c}"`); state[c] = []; } return state[c]; };
   fn({
     set(c, id, patch) {
       const i = col(c).findIndex((x) => x.id === id);
@@ -92,7 +146,7 @@ export function transact(label, fn, { quiet = false } = {}) {
       const before = state[c][i], old = {};
       for (const k of Object.keys(patch)) old[k] = before[k];
       state[c] = state[c].with(i, { ...before, ...patch });
-      ops.push({ kind: 'set', c, id, old });
+      ops.push({ kind: 'set', c, id, old, made: { ...patch } });
     },
     add(c, item) {
       state[c] = [...col(c), item];
@@ -116,12 +170,21 @@ export function transact(label, fn, { quiet = false } = {}) {
   if (!quiet) entry.dismiss = onToast(label, { action: 'Undo', onAction: () => undo(entry) });
 }
 
+const keyOf = (x) => (typeof x === 'object' ? x?.id : x), isSet = (v) => Array.isArray(v) && v.every((x) => keyOf(x) !== undefined);
+/** Take one change to a list (folders, categories) back, `old` to `made`, and leave alone what happened to that list since. */
+function takeBack(now, old, made) {
+  const had = new Map(old.map((x) => [keyOf(x), x])), put = new Map(made.map((x) => [keyOf(x), x])), here = new Set(now.map(keyOf));
+  const out = now.filter((x) => had.has(keyOf(x)) || !put.has(keyOf(x))).map((x) => (x === put.get(keyOf(x)) ? had.get(keyOf(x)) : x));
+  old.forEach((x, i) => { if (!put.has(keyOf(x)) && !here.has(keyOf(x))) out.splice(Math.min(i, out.length), 0, x); });
+  return out;
+}
+
 /**
- * Take one operation back. `later` holds the operations made since, oldest first: when one of them changed the
- * same thing, the older value goes into its record, so changes can be undone in any order.
+ * Take one operation back. `same` holds the operations made to that item since, oldest first: when one of them changed
+ * the same thing, the older value goes into its record, so changes can be undone in any order.
  */
-function reverse(op, later) {
-  const { c, id } = op, same = later.filter((o) => o.c === c && o.id === id);
+function reverse(op, same) {
+  const { c, id } = op;
   if (op.kind === 'add') {
     state[c] = state[c].filter((x) => x.id !== id);
     same.forEach((o) => { o.kind = 'done'; });
@@ -134,10 +197,15 @@ function reverse(op, later) {
     for (const [k, v] of Object.entries(op.old)) {
       const next = same.find((o) => o.kind === 'remove' || (o.kind === 'set' && k in o.old));
       if (!next) now[k] = v;
-      else if (next.kind === 'set') next.old[k] = v;
+      else if (next.kind === 'set' && isSet(op.made[k]) && (v === undefined || isSet(v))) {
+        const fix = (x) => (isSet(x) ? takeBack(x, v || [], op.made[k]) : x), item = state[c].find((x) => x.id === id);
+        if (item) now[k] = fix(item[k]);
+        for (const o of same) if (o.kind === 'remove') o.gone = { ...o.gone, [k]: fix(o.gone[k]) }; else if (o.kind === 'set' && k in o.old) { o.old[k] = fix(o.old[k]); o.made[k] = fix(o.made[k]); }
+      } else if (next.kind === 'set') next.old[k] = v;
       else next.gone = { ...next.gone, [k]: v };
     }
-    if (Object.keys(now).length) state[c] = state[c].map((x) => (x.id === id ? { ...x, ...now } : x));
+    const i = Object.keys(now).length ? state[c].findIndex((x) => x.id === id) : -1;
+    if (i >= 0) state[c] = state[c].with(i, { ...state[c][i], ...now });
   }
 }
 
@@ -145,10 +213,12 @@ function reverse(op, later) {
 export function undo(entry = undoStack.at(-1)) {
   const i = undoStack.indexOf(entry);
   if (i < 0) return null;
-  const newer = undoStack.slice(i + 1).flatMap((e) => e.ops);
+  const newer = new Map(), key = (o) => `${o.c} ${o.id}`;
+  for (const o of undoStack.slice(i + 1).flatMap((e) => e.ops)) newer.set(key(o), [...(newer.get(key(o)) || []), o]);
   undoStack.splice(i, 1);
   if (typeof entry.dismiss === 'function') entry.dismiss(); // its toast offers an Undo that no longer applies
-  for (let j = entry.ops.length - 1; j >= 0; j--) reverse(entry.ops[j], newer);
+  for (let j = entry.ops.length - 1; j >= 0; j--) reverse(entry.ops[j], newer.get(key(entry.ops[j])) || []);
+  onUndone();
   save(); notify();
   return entry.label;
 }
@@ -156,5 +226,5 @@ export const canUndo = () => undoStack.length > 0;
 
 export function setSettings(patch) { state.settings = { ...state.settings, ...patch }; save(); notify(); }
 
-export const byId = (collection, id) => state[collection].find((x) => x.id === id);
+export const byId = (collection, id) => state[collection]?.find((x) => x.id === id);
 export const accountOf = (id) => byId('accounts', id) || state.accounts[0];

@@ -2,14 +2,15 @@
 import { useReducer } from '../../vendor/preact-htm.js';
 import { html, cx, useState, useEffect, useLayoutEffect, useRef, useMemo, useMedia, PHONE, Icon, IconBtn, Btn, Avatar, ProviderMark, Field, DialogHead, openMenu, openPopover, openDialog, confirmDialog, promptDialog, toast, fmtSize, fileIcon } from '../lib/ui.js';
 import { state, ui, setUI, useApp, transact, uid, byId, accountOf } from '../store.js';
-import { patchComposer, saveDraft, closeCompose, sendCompose, signatureHtml, quoteHtml, replyPeople } from '../actions.js';
+import { patchComposer, saveDraft, closeCompose, sendCompose, signatureHtml, quoteHtml, replyPeople, untouched } from '../actions.js';
 import { knownPeople } from '../select.js';
-import { cleanHtml } from '../lib/mailbody.js';
+import { cleanHtml, holdRemote } from '../lib/mailbody.js';
 import { pictureUrl } from '../data/pictures.js';
 import { laterPresets, fmtWhen, toDateInput, toTimeInput, fromInputs, at as dayAt } from '../lib/dates.js';
 import { openSettings } from './settings.js';
 
 const FIELDS = ['to', 'cc', 'bcc'], KEEP_PICTURE = 300 * 1024, HIGHLIGHT = '#ffe58a', HIGHLIGHT_RGB = 'rgb(255, 229, 138)';
+const NO_INK = '#010203'; // stands for "Automatic": the browser has no command that takes a colour away
 const INKS = [['red', 'Red', '#c8202f'], ['orange', 'Orange', '#b45309'], ['green', 'Green', '#17693a'], ['blue', 'Blue', '#1a43a8'], ['purple', 'Purple', '#7c3aad'], ['grey', 'Grey', '#6b7280']];
 const SIZES = [['2', 'Small'], ['3', 'Normal'], ['4', 'Large'], ['5', 'Very large']];
 const KINDS = { reply: ['Reply', 'reply'], replyAll: ['Reply all', 'reply-all'], forward: ['Forward', 'forward'] };
@@ -35,8 +36,7 @@ function save(id) {
   waiting.delete(id);
   const c = find(id);
   if (!c) return;
-  const d = c.draft, bare = d.html === c.initial && (c.mode === 'inline' || !(d.to.length || d.cc.length || d.bcc.length || d.subject.trim() || d.attachments.length));
-  if (bare && !byId('messages', d.id)) editors.forEach((redraw) => redraw()); else saveDraft(id, d);
+  if (untouched(c) && !byId('messages', c.draft.id)) editors.forEach((redraw) => redraw()); else saveDraft(id, c.draft);
 }
 // Runs before the store writes itself out when the page closes.
 addEventListener('pagehide', () => [...waiting.keys()].forEach(save), true);
@@ -70,6 +70,7 @@ function toEditor(source, { pasted = false } = {}) {
     const local = pictureUrl(src.startsWith('cid:') ? src.slice(4) : img.dataset.remote);
     if (src.startsWith('cid:') && local) img.src = local; else img.removeAttribute('src');
   }
+  holdRemote(box); // the other ways to fetch something
   for (const m of box.querySelectorAll('mark')) { const s = document.createElement('span'); s.style.backgroundColor = HIGHLIGHT; s.append(...m.childNodes); m.replaceWith(s); }
   for (const s of box.querySelectorAll('span')) if (!s.attributes.length) s.replaceWith(...s.childNodes);
   return t;
@@ -93,17 +94,61 @@ function splitQuote(source) {
   const nodes = [...parse(source.slice(i)).content.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim());
   return nodes.length === 1 ? [source.slice(0, i), source.slice(i)] : [source, ''];
 }
-const without = (source, sel) => { const t = parse(source); t.content.querySelectorAll(sel).forEach((x) => x.remove()); return t.innerHTML; };
 const plain = (source) => source.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').trim();
+
+// --- the signature in the text ------------------------------------------------------------------
+const signaturesIn = (el) => [...el.querySelectorAll('[data-signature]')].filter((x) => !x.closest('[data-quote]'));
+/** The signatures the app puts in, as plain text, longest first. `also` is one whose account may be gone by now. */
+const ownSignatures = (also) => [also, ...state.accounts.map(signatureHtml)].filter(Boolean).map((x) => toEditor(x).content.textContent).sort((a, b) => b.length - a.length);
+/** The place in an element after so many letters. With `next` it is the start of what follows, not the end of what came before. */
+function pointAt(el, letters, next = false) {
+  const walk = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let left = letters, last = null;
+  while (walk.nextNode()) { last = walk.currentNode; if (next ? left < last.length : left <= last.length) return [last, left]; left -= last.length; }
+  return last ? [last, last.length] : [el, 0];
+}
+/**
+ * Typing can land inside the signature. This puts such words before or after it, so the signature can be changed without them.
+ * Returns the signature, or null when there is none or the writer has reworded it: then it is their text.
+ */
+function freeSignature(el, own) {
+  const [sign, ...more] = signaturesIn(el);
+  more.forEach((x) => x.removeAttribute('data-signature')); // Enter at the end of a signature can start a second one
+  if (!sign || own.includes(sign.textContent)) return sign || null;
+  const text = sign.textContent, mine = own.find((x) => x && text.includes(x));
+  if (!mine) return null;
+  const at = text.indexOf(mine), end = at + mine.length;
+  const cut = (range) => {
+    const bit = range.extractContents();
+    for (const x of [...bit.querySelectorAll('*')].reverse()) if (!/^(BR|IMG|HR)$/.test(x.nodeName) && !x.textContent && !x.querySelector('br, img, hr')) x.remove();
+    if (!bit.textContent && !bit.firstElementChild) return '';
+    if ([...bit.childNodes].every((x) => /^(P|DIV|UL|OL|BLOCKQUOTE|H[1-6])$/.test(x.nodeName) || !x.textContent)) return bit;
+    const line = el.ownerDocument.createElement('p'); line.append(bit); return line;
+  };
+  if (end < text.length) { const r = el.ownerDocument.createRange(); r.setStart(...pointAt(sign, end)); r.setEnd(sign, sign.childNodes.length); sign.after(cut(r)); }
+  if (at) { const r = el.ownerDocument.createRange(); r.setStart(sign, 0); r.setEnd(...pointAt(sign, at, true)); sign.before(cut(r)); }
+  return sign;
+}
 
 // --- replies: who, what subject, which quote ----------------------------------------------------
 const bareSubject = (s) => String(s || '').replace(/^((re|fw|fwd):\s*)+/i, '');
+/** Another reply type for a draft: { to, cc, subject }. People the writer added and a subject they typed stay. */
+export function changeKind(d, source, kind) {
+  const was = replyPeople(source, d.kind), next = replyPeople(source, kind), has = (list, p) => (list || []).some((x) => x.email.toLowerCase() === p.email.toLowerCase());
+  const own = (f) => (d[f] || []).filter((p) => !has([...was.to, ...was.cc, ...next.to, ...next.cc], p));
+  const people = (f) => [...next[f].filter((p) => !has(d.bcc, p)), ...own(f)], subject = (k) => `${k === 'forward' ? 'Fwd' : 'Re'}: ${bareSubject(source.subject)}`;
+  return { to: people('to'), cc: people('cc'), subject: d.subject === subject(d.kind) ? subject(kind) : d.subject };
+}
+
 // --- recipients ---------------------------------------------------------------------------------
 let known = {};
-/** Everyone worth suggesting. Senders seen only in Junk are left out. */
+/** Everyone worth suggesting, also by address and by name. Senders seen only in Junk are left out. */
 function people() {
-  if (known.c !== state.contacts || known.m !== state.messages) known = { c: state.contacts, m: state.messages, list: knownPeople({ ...state, messages: state.messages.filter((m) => m.folder !== 'junk') }) };
-  return known.list;
+  if (known.c !== state.contacts || known.m !== state.messages) {
+    const list = knownPeople({ ...state, messages: state.messages.filter((m) => m.folder !== 'junk') }), first = (key) => new Map(list.filter(key).map((p) => [key(p).toLowerCase(), p]).reverse());
+    known = { c: state.contacts, m: state.messages, list, byEmail: first((p) => p.email), byName: first((p) => p.name) };
+  }
+  return known;
 }
 const groups = () => {
   const out = new Map();
@@ -117,7 +162,7 @@ function suggest(text, taken) {
   const rank = (name, email = '') => (name.startsWith(w) ? 0 : name.split(/[\s-]+/).some((x) => x.startsWith(w)) ? 1 : email.startsWith(w) ? 2 : name.includes(w) || email.includes(w) ? 3 : 9);
   const found = [
     ...groups().map((g) => ({ ...g, rank: rank(g.group.toLowerCase()) })).filter((g) => g.rank < 2),
-    ...people().filter((p) => !taken.has(p.email.toLowerCase())).map((p) => ({ person: { name: p.name || '', email: p.email }, rank: rank((p.name || '').toLowerCase(), p.email.toLowerCase()) })).filter((p) => p.rank < 9),
+    ...people().list.filter((p) => !taken.has(p.email.toLowerCase())).map((p) => ({ person: { name: p.name || '', email: p.email }, rank: rank((p.name || '').toLowerCase(), p.email.toLowerCase()) })).filter((p) => p.rank < 9),
   ];
   return found.sort((a, b) => a.rank - b.rank).slice(0, 6);
 }
@@ -125,12 +170,29 @@ function suggest(text, taken) {
 function resolve(text) {
   const raw = text.trim().replace(/^mailto:/i, ''), angled = raw.match(/^"?([^"<]*)"?\s*<([^<>]+)>$/), email = (angled ? angled[2] : raw).trim();
   if (!raw) return [];
-  if (valid(email)) return [{ name: angled?.[1].trim() || people().find((p) => p.email.toLowerCase() === email.toLowerCase())?.name || '', email }];
-  const low = raw.toLowerCase(), group = groups().find((g) => g.group.toLowerCase() === low), person = people().find((p) => p.name?.toLowerCase() === low);
+  if (valid(email)) return [{ name: angled?.[1].trim() || people().byEmail.get(email.toLowerCase())?.name || '', email }];
+  const low = raw.toLowerCase(), group = groups().find((g) => g.group.toLowerCase() === low), person = people().byName.get(low);
   return group ? group.members : [person ? { name: person.name, email: person.email } : { name: '', email: raw }];
 }
-/** Several addresses pasted at once: separated by commas, semicolons, spaces or lines. */
-const addressesIn = (text) => [...text.matchAll(/(?:"([^"]*)"|([^"<>,;\n\t]*?))\s*<([^<>\s]+@[^<>\s]+)>|([^\s,;<>"]+@[^\s,;<>"]+)/g)].flatMap((m) => resolve(m[3] ? `${m[1] || m[2] || ''} <${m[3]}>` : m[4]));
+/** Several people pasted at once: separated by semicolons, lines or commas, or by spaces between addresses. */
+export function addressesIn(text) {
+  const out = [];
+  for (const row of text.replace(/>\s*(?=[^\s,;>])/g, '>;').split(/[;\r\n]+/)) {
+    // A name and an address in two cells of a table are one person.
+    const cells = row.split('\t').map((x) => x.trim()).filter(Boolean), mail = cells.filter((x) => x.includes('@'));
+    if (cells.length > 1 && mail.length === 1 && valid(mail[0])) { out.push(cells[0] === mail[0] ? mail[0] : `"${cells[0].replace(/"/g, '')}" <${mail[0]}>`); continue; }
+    for (const cell of cells) {
+      const bits = (cell.match(/(?:"[^"]*"|[^",])+/g) || []).map((x) => x.trim()).filter(Boolean);
+      for (let i = 0; i < bits.length; i++) {
+        const bit = bits[i], next = bits[i + 1] || '', named = (x) => people().byName.has(x.toLowerCase()) || groups().some((g) => g.group.toLowerCase() === x.toLowerCase());
+        // In "Nair, Priya <address>" the comma belongs to the name.
+        if (!/[@<]/.test(bit) && !named(bit) && (/<[^<>]+@[^<>]+>$/.test(next) || named(`${next} ${bit}`))) { out.push(next.includes('<') ? `${bit}, ${next}` : `${next} ${bit}`); i++; }
+        else out.push(...(!bit.includes('<') && bit.split('@').length > 2 ? bit.split(/\s+/) : [bit]));
+      }
+    }
+  }
+  return out.flatMap(resolve);
+}
 
 function Recipients({ id, field, label, draft, api, error, onEdit, autofocus, children }) {
   const row = useRef(), input = useRef(), [text, setText] = useState(''), [active, setActive] = useState(0), [open, setOpen] = useState(false);
@@ -161,6 +223,13 @@ function Recipients({ id, field, label, draft, api, error, onEdit, autofocus, ch
     if (parts.length === 1 && parts[0] === typed.current && showing && pick >= 0) take(options[pick]); else add(parts.flatMap(resolve));
     type(rest.trimStart());
     e.target.value = rest.trimStart();
+  };
+  // One word goes into the field as usual, so it can be completed from the list. Several, or an address, become people at once.
+  const onPaste = (e) => {
+    const flat = e.clipboardData.getData('text/plain').trim(), el = e.target;
+    if (!/[,;\r\n\t]/.test(flat) && !addressesIn(flat).some((p) => valid(p.email))) return;
+    e.preventDefault();
+    add(addressesIn(`${el.value.slice(0, el.selectionStart)}${flat}${el.value.slice(el.selectionEnd)}`));
   };
   const onKeyDown = (e) => {
     if (e.isComposing) return;
@@ -194,7 +263,7 @@ function Recipients({ id, field, label, draft, api, error, onEdit, autofocus, ch
           <button type="button" class="cz-x" tabindex="-1" aria-label=${`Remove ${p.name || p.email}`} onClick=${() => drop(i)}><${Icon} n="x" size=${14} /></button></span>`)}
         <input ref=${input} id=${`${id}-${field}`} type="text" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck=${false} role="combobox" aria-autocomplete="list" aria-expanded=${String(showing)} aria-controls=${listId} aria-activedescendant=${showing && pick >= 0 ? `${listId}-${pick}` : undefined} aria-invalid=${error ? 'true' : undefined} aria-describedby=${error ? `${id}-${field}-error` : undefined}
           value=${text} onInput=${onInput} onKeyDown=${onKeyDown} onFocus=${() => setOpen(!!typed.current.trim())}
-          onPaste=${(e) => { const all = addressesIn(e.clipboardData.getData('text/plain')); if (all.length) { e.preventDefault(); add(all); } }}
+          onPaste=${onPaste}
           onBlur=${(e) => { if (document.activeElement === e.target) return; /* only the window lost focus */ setOpen(false); commit(); }} />
       </div>
       ${children}
@@ -259,22 +328,27 @@ async function pictureFor(file) {
 }
 
 // --- formatting toolbar -------------------------------------------------------------------------
+const rgb = (hex) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
 const on = (cmd) => { try { return document.queryCommandState(cmd); } catch { return false; } };
 /** What the caret sits in, for the pressed state of the buttons. */
 function marksAt(el) {
   const n = getSelection().focusNode, from = n?.nodeType === 1 ? n : n?.parentElement;
   const near = (sel) => { const x = from?.closest(sel); return x && x !== el && el.contains(x) ? x : null; };
-  return { bold: on('bold') && !near('a, h1, h2, h3'), italic: on('italic'), underline: on('underline') && !near('a'), strike: on('strikeThrough'), ul: on('insertUnorderedList'), ol: on('insertOrderedList'), quote: !!near('blockquote'), link: !!near('a[href]'), mark: near('[style*="background-color"]')?.style.backgroundColor === HIGHLIGHT_RGB, ink: near('[data-ink]')?.dataset.ink || '', size: near('font[size]')?.getAttribute('size') || '3' };
+  // A colour chosen at the caret has no element until the first letter is typed. The browser already reports it.
+  const next = (cmd) => { try { return document.queryCommandValue(cmd); } catch { return ''; } };
+  const back = next('backColor'), ink = INKS.find((x) => rgb(x[2]) === next('foreColor'))?.[0] || (next('foreColor') === rgb(NO_INK) && 'none');
+  return { bold: on('bold') && !near('a, h1, h2, h3'), italic: on('italic'), underline: on('underline') && !near('a'), strike: on('strikeThrough'), ul: on('insertUnorderedList'), ol: on('insertOrderedList'), quote: !!near('blockquote'), link: !!near('a[href]'), mark: back === HIGHLIGHT_RGB || (back !== 'initial' && near('[style*="background-color"]')?.style.backgroundColor === HIGHLIGHT_RGB), ink: ink || near('[data-ink]')?.dataset.ink || '', size: near('font[size]')?.getAttribute('size') || '3' };
 }
-function Toolbar({ text, exec, onLink, onColour }) {
+function Toolbar({ text, exec: run, onLink, onColour }) {
   const [m, setM] = useState({}), [stop, setStop] = useState(0), last = useRef('');
+  const look = () => {
+    const el = text.current, s = getSelection();
+    if (!el || !s.anchorNode || !el.contains(s.anchorNode)) return;
+    const next = marksAt(el), key = JSON.stringify(next);
+    if (key !== last.current) { last.current = key; setM(next); }
+  };
+  const exec = (...a) => { run(...a); look(); };
   useEffect(() => {
-    const look = () => {
-      const el = text.current, s = getSelection();
-      if (!el || !s.anchorNode || !el.contains(s.anchorNode)) return;
-      const next = marksAt(el), key = JSON.stringify(next);
-      if (key !== last.current) { last.current = key; setM(next); }
-    };
     document.addEventListener('selectionchange', look);
     const el = text.current;
     el.addEventListener('input', look);
@@ -286,7 +360,7 @@ function Toolbar({ text, exec, onLink, onColour }) {
     else exec(...(!m.quote ? ['formatBlock', 'blockquote'] : q?.querySelector('p, div') ? ['outdent'] : ['formatBlock', 'p']));
   };
   const size = (e) => openMenu(e, SIZES.map(([v, label]) => ({ label, checked: m.size === v, onClick: () => exec('fontSize', v) })), { label: 'Text size' });
-  const colour = (e) => openMenu(e, [{ label: 'Automatic', icon: 'type', checked: !m.ink || m.ink === 'none', onClick: () => onColour('none') }, ...INKS.map(([k, label, hex]) => ({ label, dot: hex, checked: m.ink === k, onClick: () => onColour(k) }))], { label: 'Text colour' });
+  const colour = (e) => openMenu(e, [{ label: 'Automatic', icon: 'type', checked: !m.ink || m.ink === 'none', onClick: () => { onColour('none'); look(); } }, ...INKS.map(([k, label, hex]) => ({ label, dot: hex, checked: m.ink === k, onClick: () => { onColour(k); look(); } }))], { label: 'Text colour' });
   const tools = [
     { n: 'type', label: 'Text size', on: m.size !== '3' && !!m.size, onClick: size, menu: true }, null,
     { n: 'bold', label: 'Bold', kbd: 'Ctrl B', on: m.bold, onClick: () => exec('bold') },
@@ -294,7 +368,7 @@ function Toolbar({ text, exec, onLink, onColour }) {
     { n: 'underline', label: 'Underline', kbd: 'Ctrl U', on: m.underline, onClick: () => exec('underline') },
     { n: 'strikethrough', label: 'Strikethrough', on: m.strike, onClick: () => exec('strikeThrough') },
     { n: 'palette', label: 'Text colour', on: !!m.ink && m.ink !== 'none', onClick: colour, menu: true, ink: m.ink },
-    { n: 'highlighter', label: 'Highlight', on: m.mark, onClick: () => exec('hiliteColor', m.mark ? 'transparent' : HIGHLIGHT) }, null,
+    { n: 'highlighter', label: 'Highlight', on: m.mark, onClick: () => exec('hiliteColor', m.mark ? 'initial' : HIGHLIGHT) }, null,
     { n: 'list', label: 'Bulleted list', on: m.ul, onClick: () => exec('insertUnorderedList') },
     { n: 'list-ordered', label: 'Numbered list', on: m.ol, onClick: () => exec('insertOrderedList') },
     { n: 'quote', label: 'Quote', on: m.quote, onClick: inQuote },
@@ -314,12 +388,14 @@ function Toolbar({ text, exec, onLink, onColour }) {
 // --- the editor ---------------------------------------------------------------------------------
 const carets = new Map(); // where typing was when an editor moved to another place on the page
 let wanted = null;        // the composer that should take the focus when it next shows
+const begun = new Set();  // replies that have been on screen before
 function Editor({ id, active = true, hidden }) {
   const c = useComposer(id);
   const root = useRef(), text = useRef(), subject = useRef(), files = useRef(), picture = useRef(), api = useRef({});
   const folded = useRef(''), same = useRef({}), range = useRef(null), asked = useRef(false), busy = useRef(false), seen = useRef({});
   const [quoted, setQuoted] = useState('none'), [error, setError] = useState(null), [dropping, setDropping] = useState(false);
   const [extra, setExtra] = useState({}), [subjectOpen, setSubjectOpen] = useState(false);
+  const sender = useRef(c?.draft.account), signature = useRef(c && signatureHtml(accountOf(c.draft.account))); // what the app put in, also when that account is gone
 
   // The text lives in the page while it is being written: filled once here, read back on every change.
   const read = () => { const now = toMessage(text.current); return (now === same.current.now ? same.current.source : now) + folded.current; };
@@ -355,13 +431,15 @@ function Editor({ id, active = true, hidden }) {
   };
   /** Remember the caret while a layer with its own fields is open. Call the result to go back to it. */
   const stay = () => { const r = document.activeElement === text.current && here()?.cloneRange(); return () => { if (r && text.current) focusText(r); }; };
-  const caretTo = (offset) => {
-    const el = text.current, r = document.createRange(), walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    let left = offset;
-    r.setStart(el.firstElementChild || el, 0);
-    while (left > 0 && walk.nextNode()) { const n = walk.currentNode; if (left <= n.length) { r.setStart(n, left); break; } left -= n.length; }
-    r.collapse(true);
-    focusText(r);
+  const placeAt = (offset) => { const el = text.current, r = document.createRange(); r.setStart(...(offset > 0 ? pointAt(el, offset) : [el.firstElementChild || el, 0])); return r; };
+  const caretTo = (offset) => focusText(placeAt(offset));
+  /** The caret at the end of the writer's own words: above the signature and the earlier message, and above the empty line that keeps the signature apart. */
+  const endOfText = () => {
+    const el = text.current, r = document.createRange(), up = (x) => x?.previousElementSibling, blank = (x) => !x.textContent.trim() && !x.querySelector('img, hr, table, li');
+    let last = el.lastElementChild;
+    while (last?.matches('[data-quote]') && up(last)) last = up(last);
+    if (last?.matches('[data-signature]') && up(last)) { last = up(last); if (blank(last) && up(last)) last = up(last); }
+    r.selectNodeContents(last || el); r.collapse(false); focusText(r);
   };
   const caretOffset = (r = getSelection().getRangeAt(0)) => { const w = document.createRange(); w.setStart(text.current, 0); w.setEnd(r.startContainer, r.startOffset); return w.toString().length; };
   const focusFirst = () => {
@@ -373,39 +451,54 @@ function Editor({ id, active = true, hidden }) {
   };
   useEffect(() => {
     if (!active) return;
-    focusFirst();
-    if (find(id).mode === 'inline') root.current.scrollIntoView({ block: 'nearest' });
+    const inline = find(id).mode === 'inline', again = inline && begun.has(id);
+    if (inline) begun.add(id);
+    // A reply that comes back with its conversation leaves the focus where it is, often in the list. Only its caret is kept ready.
+    if (!again) focusFirst(); else if (carets.has(id)) range.current = placeAt(carets.get(id));
+    if (inline) root.current.scrollIntoView({ block: 'nearest' });
+    return () => { if (inline && find(id)?.mode === 'inline' && range.current) carets.set(id, caretOffset(range.current)); };
   }, []);
   useEffect(() => { if (wanted === id && active) { wanted = null; range.current ? focusText() : focusFirst(); } });
+
+  // When its account is removed the letter moves to another one, and the signature goes with it.
+  useLayoutEffect(() => { if (c && state.accounts.length && sender.current !== c.draft.account) setAccount(accountOf(c.draft.account)); });
+
+  // A reply can start before the message has all its text. The quote is completed when it comes.
+  const original = c?.draft.replyTo && byId('messages', c.draft.replyTo)?.html;
+  useLayoutEffect(() => { if (original) rework(() => requote(c.draft.kind, [quoteHtml(early(), c.draft.kind === 'forward')])); }, [original]);
 
   if (!c) return null;
   const d = c.draft, inline = c.mode === 'inline', acc = accountOf(d.account), source = d.replyTo && byId('messages', d.replyTo);
   const edit = (patch) => { put(id, patch); if (error && FIELDS.some((f) => f in patch)) setError(null); };
-  const changed = () => { const now = read(); if (now !== find(id)?.draft.html) put(id, { html: now }); };
+  const changed = () => {
+    // The name travels with a colour, so it can follow the light or dark theme. The browser may have copied another name along.
+    for (const f of text.current.querySelectorAll('font[color]')) {
+      const key = f.color === NO_INK ? 'none' : INKS.find((x) => x[2] === f.color)?.[0];
+      if (key) f.dataset.ink = key;
+      if (key === 'none') f.removeAttribute('color');
+    }
+    const now = read();
+    if (now !== find(id)?.draft.html) put(id, { html: now });
+  };
   /** Change the text for the writer. A message nobody has typed in still counts as untouched. */
   const rework = (fn, patch = {}) => {
-    const before = find(id), untouched = before.draft.html === before.initial;
+    const before = find(id), fresh = before.mode === 'inline' ? untouched(before) : before.draft.html === before.initial;
     fn();
-    const now = read();
-    put(id, { ...patch, html: now }, untouched ? { initial: now } : {});
+    const now = { ...patch, html: read() };
+    if (Object.entries(now).some(([k, v]) => before.draft[k] !== v)) put(id, now, fresh ? { initial: now.html, start: { ...before.draft, ...now } } : {});
   };
   const exec = (cmd, value) => {
     focusText();
     const s = getSelection(), before = s.isCollapsed && /List$/.test(cmd) && caretOffset();
     document.execCommand('styleWithCSS', false, false);
     document.execCommand(cmd, false, value);
-    // Chrome moves the caret to the start of the line when it makes a list.
-    if (before) caretTo(before);
+    // Chrome can move the caret to the start of the line when it makes a list. Counting letters cannot tell the end of
+    // one line from the empty line after it, so a caret that stayed where it was is left alone.
+    if (before && caretOffset() !== before) caretTo(before);
     changed();
   };
   const insert = (t) => exec('insertHTML', t.innerHTML);
-  const colour = (key) => {
-    const hex = INKS.find(([k]) => k === key)?.[2] || '#010203';
-    exec('foreColor', hex);
-    // The name travels with the colour so it can follow the light or dark theme.
-    text.current.querySelectorAll(`font[color="${hex}"]`).forEach((f) => { f.dataset.ink = key; if (key === 'none') f.removeAttribute('color'); });
-    changed();
-  };
+  const colour = (key) => exec('foreColor', INKS.find(([k]) => k === key)?.[2] || NO_INK);
   const onInput = () => {
     const el = text.current;
     if (!el.firstElementChild || (el.children.length === 1 && el.firstElementChild.nodeName === 'BR')) document.execCommand('formatBlock', false, 'p');
@@ -450,11 +543,18 @@ function Editor({ id, active = true, hidden }) {
 
   // --- account, reply type, earlier text ---
   const setAccount = (next) => rework(() => {
-    const el = text.current, old = [...el.querySelectorAll('[data-signature]')].find((x) => !x.closest('[data-quote]')), sign = toEditor(signatureHtml(next)).content;
-    if (old) sign.firstChild ? old.replaceWith(sign) : old.remove();
-    else if (sign.firstChild && !acc.signature) { const q = el.querySelector(':scope > [data-quote]'), add = parse('<p><br></p>').content; add.append(sign); q ? q.before(add) : el.append(add); }
+    const el = text.current, r = here(), caret = r ? caretOffset(r) : null, had = signature.current, any = signaturesIn(el).length > 0;
+    const old = freeSignature(el, ownSignatures(had)), sign = toEditor(signatureHtml(next)).content;
+    sender.current = next.id; signature.current = signatureHtml(next);
+    if (old) {
+      const top = document.createRange(), size = old.textContent.length;
+      top.setStart(el, 0); top.setEndBefore(old);
+      const above = top.toString().length, more = sign.textContent.length - size;
+      if (sign.firstChild) old.replaceWith(sign); else old.remove();
+      if (caret !== null) range.current = placeAt(caret >= above + size && caret > above ? caret + more : Math.min(caret, above));
+    } else if (sign.firstChild && !had && !any) { const q = el.querySelector(':scope > [data-quote]'), add = parse('<p><br></p>').content; add.append(sign); q ? q.before(add) : el.append(add); }
   }, { account: next.id });
-  const accountMenu = (e) => openMenu(e, state.accounts.map((a) => ({ id: a.id, label: html`<span class="cz-acc"><${ProviderMark} account=${a} size=${22} /><span><b class="clip">${a.label}</b><small class="clip">${a.email}</small></span></span>`, checked: a.id === acc.id, onClick: () => { setAccount(a); focusText(); } })), { label: 'Send from', cls: 'cz-menu' });
+  const accountMenu = (e) => openMenu(e, state.accounts.map((a) => ({ id: a.id, label: html`<span class="cz-acc"><${ProviderMark} account=${a} size=${22} /><span><b class="clip">${a.label}</b><small class="clip">${a.email}</small></span></span>`, checked: a.id === acc.id, onClick: () => { setAccount(a); focusText(range.current); } })), { label: 'Send from', cls: 'cz-menu' });
   const showQuote = (show) => {
     const el = text.current, whole = read();
     if (show) { el.append(toEditor(folded.current).content); folded.current = ''; settle(whole); }
@@ -465,16 +565,18 @@ function Editor({ id, active = true, hidden }) {
     }
     setQuoted(show ? 'shown' : 'folded');
   };
+  const early = () => ({ ...source, html: undefined }); // the message as it was before its text had come
+  /** Put the quote for this kind of reply in the place of one the app made before. One the writer has edited stays. */
+  const requote = (kind, olds = [...[source, early()].flatMap((m) => [quoteHtml(m), quoteHtml(m, true)]), splitQuote(find(id).initial || '')[1]]) => {
+    const next = quoteHtml(source, kind === 'forward');
+    if (folded.current) { if (olds.includes(folded.current)) folded.current = next; return; }
+    const node = text.current.querySelector(':scope > [data-quote]');
+    if (node && olds.some((x) => x && node.isEqualNode(toEditor(x).content.firstElementChild))) node.replaceWith(toEditor(next).content);
+  };
   const setKind = (kind) => {
     if (kind === d.kind) return;
-    const old = quoteHtml(source, d.kind === 'forward'), own = new Set((source.attachments || []).map((a) => a.id)), mine = d.attachments.filter((a) => !own.has(a.id));
-    rework(() => {
-      const el = text.current, next = quoteHtml(source, kind === 'forward');
-      if (quoted === 'folded') { if (folded.current === old) folded.current = next; return; }
-      // Leave the quote alone once it has been edited.
-      const node = el.querySelector(':scope > [data-quote]'), was = toEditor(old).content.firstElementChild;
-      if (node && node.isEqualNode(was)) node.replaceWith(toEditor(next).content);
-    }, { kind, ...replyPeople(source, kind), subject: `${kind === 'forward' ? 'Fwd' : 'Re'}: ${bareSubject(source.subject)}`, attachments: kind === 'forward' ? [...(source.attachments || []), ...mine] : mine });
+    const now = find(id).draft, files = new Set((source.attachments || []).map((a) => a.id)), mine = now.attachments.filter((a) => !files.has(a.id));
+    rework(() => requote(kind), { kind, ...changeKind(now, source, kind), attachments: kind === 'forward' ? [...(source.attachments || []), ...mine] : mine });
     setError(null); setExtra({}); seen.current = {};
     kind === 'forward' ? api.current.to.focus() : focusText();
   };
@@ -490,7 +592,8 @@ function Editor({ id, active = true, hidden }) {
   };
 
   // --- templates, options ---
-  const ownText = () => without(toMessage(text.current), '[data-quote], [data-signature]');
+  /** What the writer wrote, without the signature and the earlier message. */
+  const ownText = () => { const t = parse(toMessage(text.current)), sign = freeSignature(t.content, ownSignatures(signature.current)); sign?.remove(); t.content.querySelectorAll('[data-quote]').forEach((x) => x.remove()); return t.innerHTML; };
   const useTemplate = (t) => {
     if (!plain(ownText()) && !here()) caretTo(0);
     insert(toEditor(t.html));
@@ -574,7 +677,7 @@ function Editor({ id, active = true, hidden }) {
         ${d.importance === 'low' && html`<span class="cz-flag"><${Icon} n="arrow-down" size=${15} />Low importance<button type="button" aria-label="Remove low importance" onClick=${() => edit({ importance: 'normal' })}><${Icon} n="x" size=${14} /></button></span>`}
         ${d.readReceipt && html`<span class="cz-flag"><${Icon} n="mail-check" size=${15} />Read receipt<button type="button" aria-label="Remove read receipt" onClick=${() => edit({ readReceipt: false })}><${Icon} n="x" size=${14} /></button></span>`}</div>`}
     </div>
-    <div class="cz-body" onMouseDown=${(e) => { if (e.target === e.currentTarget) { e.preventDefault(); const r = document.createRange(); r.selectNodeContents(text.current); r.collapse(false); focusText(r); } }}>
+    <div class="cz-body" onMouseDown=${(e) => { if (e.target === e.currentTarget) { e.preventDefault(); endOfText(); } }}>
       <div ref=${text} class="cz-text" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message" spellcheck=${true} onInput=${onInput} onPaste=${onPaste} onClick=${(e) => { if (e.target.closest('a')) e.preventDefault(); }}></div>
       ${quoted !== 'none' && html`<button type="button" class="cz-earlier" aria-expanded=${String(quoted === 'shown')} onMouseDown=${(e) => e.preventDefault()} onClick=${() => showQuote(quoted === 'folded')}><${Icon} n="ellipsis" size=${16} />${quoted === 'shown' ? 'Fold earlier text' : 'Show earlier text'}</button>`}
     </div>

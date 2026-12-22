@@ -1,14 +1,14 @@
 // Preferences: one dialog with a section list, plus the rule and template editors.
-import { html, useState, useEffect, useLayoutEffect, useRef, Icon, IconBtn, Btn, ProviderMark, Switch, Segmented, Select, Field, DialogHead, openDialog, openMenu, openPopover, promptDialog, useMedia, PHONE, cx } from '../lib/ui.js';
+import { html, useState, useEffect, useLayoutEffect, useRef, Icon, IconBtn, Btn, ProviderMark, Switch, Segmented, Select, Field, DialogHead, openDialog, openMenu, openPopover, promptDialog, toast, useMedia, PHONE, cx } from '../lib/ui.js';
 import { state, ui, setUI, setSettings, transact, uid, byId, accountOf, useApp } from '../store.js';
-import { addFolder, emptyFolder, goTo, runRule } from '../actions.js';
+import { addFolder, emptyFolder, goTo, pruneRules, runRule } from '../actions.js';
 import { ROLES, customFolders } from '../select.js';
 import { FIELDS, OPS, ACTIONS, ruleMatches } from '../rules.js';
 import { plain } from '../search.js';
-import { cleanHtml } from '../lib/mailbody.js';
+import { cleanHtml, holdRemote } from '../lib/mailbody.js';
 import { providerById } from '../data/providers.js';
 import { DAY, startOfDay, toDateInput, toTimeInput, fromInputs, fmtWhen, fmtTime } from '../lib/dates.js';
-import { openAddAccount, removeAccount, connection, serverLine, pruneRules, Swatches, COLORS, RANGES } from './accounts.js';
+import { openAddAccount, removeAccount, connection, serverLine, Swatches, COLORS, RANGES } from './accounts.js';
 import { openShortcuts } from './keys.js';
 
 const SECTIONS = [
@@ -68,6 +68,15 @@ function shift(collection, id, by) {
 }
 
 const safeUrl = (v) => { const s = v.trim(); return /^(https?:|mailto:|tel:)/i.test(s) ? s : /^[^\s/@]+@[^\s/@]+$/.test(s) ? `mailto:${s}` : `https://${s.replace(/^[a-z][a-z0-9+.-]*:\/*/i, '')}`; };
+/** Clean HTML for the editors here, which are part of the page: no styles that could cover it, and nothing that is fetched. */
+function tidy(source) {
+  const t = document.createElement('template');
+  t.innerHTML = cleanHtml(source);
+  for (const el of t.content.querySelectorAll('[style]')) el.removeAttribute('style');
+  holdRemote(t.content);
+  t.content.querySelectorAll('source, img:not([src])').forEach((el) => el.remove());
+  return t.innerHTML;
+}
 /** Small formatted-text editor used for signatures, automatic replies and templates. Gives back cleaned HTML, '' when empty. */
 function RichText({ value = '', onChange, label, placeholder, tall }) {
   const box = useRef(), last = useRef(null), range = useRef(null);
@@ -75,7 +84,7 @@ function RichText({ value = '', onChange, label, placeholder, tall }) {
   const [empty, setEmpty] = useState(!plain(value));
   useLayoutEffect(() => {
     if (value === last.current) return;
-    box.current.innerHTML = cleanHtml(value) || '<p><br></p>';
+    box.current.innerHTML = tidy(value) || '<p><br></p>';
     last.current = value; setEmpty(!plain(value));
   }, [value]);
   const keep = () => { const s = getSelection(); if (s.rangeCount && box.current?.contains(s.anchorNode)) range.current = s.getRangeAt(0).cloneRange(); };
@@ -91,7 +100,7 @@ function RichText({ value = '', onChange, label, placeholder, tall }) {
     return () => document.removeEventListener('selectionchange', f);
   }, []);
   const emit = () => {
-    const out = cleanHtml(box.current.innerHTML), none = !plain(out) && !/<img/i.test(out);
+    const out = tidy(box.current.innerHTML), none = !plain(out) && !/<img/i.test(out);
     last.current = none ? '' : out; setEmpty(none && !box.current.querySelector('li'));
     onChange(last.current);
   };
@@ -115,7 +124,7 @@ function RichText({ value = '', onChange, label, placeholder, tall }) {
   const paste = (e) => {
     e.preventDefault();
     const rich = e.clipboardData.getData('text/html');
-    if (rich) document.execCommand('insertHTML', false, cleanHtml(rich)); else document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+    if (rich) document.execCommand('insertHTML', false, tidy(rich)); else document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
   };
   const tool = (n, name, cmd, kbd) => html`<${IconBtn} n=${n} label=${name} kbd=${kbd} size=${16} on=${cmd === 'removeFormat' ? undefined : !!marks[cmd]} onMouseDown=${(e) => e.preventDefault()} onClick=${() => run(cmd)} />`;
   return html`<div class=${cx('set-rich', tall && 'tall')}>
@@ -179,7 +188,7 @@ function MailSection() {
   return html`
     <${Row} id="inbox" label="Inbox style" stack>
       <div class="styles" role="radiogroup" aria-label="Inbox style" onKeyDown=${keys}>${STYLES.map((o) => html`
-        <button type="button" key=${o.v} role="radio" aria-checked=${String(o.v === s.inboxStyle)} onClick=${() => { setSettings({ inboxStyle: o.v }); setUI({ tab: o.tab }); }}><${Drawing} kind=${o.v} /><span><b>${o.name}</b><small>${o.text}</small></span></button>`)}</div><//>
+        <button type="button" key=${o.v} role="radio" tabindex=${o.v === s.inboxStyle ? 0 : -1} aria-checked=${String(o.v === s.inboxStyle)} onClick=${() => { setSettings({ inboxStyle: o.v }); setUI({ tab: o.tab }); }}><${Drawing} kind=${o.v} /><span><b>${o.name}</b><small>${o.text}</small></span></button>`)}</div><//>
     <${Row} id="conv" for="set-conv" label="Group messages into conversations" hint="Replies are kept together under one subject."><${Switch} id="set-conv" label="Group messages into conversations" on=${s.conversations ?? true} onChange=${setConversations} /><//>
     <${Row} id="pane" label="Reading pane"><${Segmented} label="Reading pane" value=${s.readingPane ?? 'right'} onChange=${(readingPane) => setSettings({ readingPane })} options=${[{ v: 'right', label: 'Right', icon: 'panel-right' }, { v: 'bottom', label: 'Bottom', icon: 'panel-bottom' }, { v: 'off', label: 'Off', icon: 'square' }]} /><//>
     <${Row} id="images" label="Pictures from the internet" hint="Loading them can tell the sender that you opened the message."><${Segmented} label="Pictures from the internet" value=${s.images ?? 'ask'} onChange=${(images) => setSettings({ images })} options=${[{ v: 'ask', label: 'Ask first' }, { v: 'always', label: 'Always load' }]} /><//>
@@ -318,22 +327,32 @@ export const ruleText = (r) => {
   return `If ${series(when, r.match === 'any' ? 'or' : 'and') || 'nothing is chosen yet'}, ${series(then, 'and') || 'do nothing'}.${r.stop ? ' Later rules are skipped.' : ''}`;
 };
 
+/**
+ * Open an editor that keeps what was typed when it is closed by accident: a notice brings it back.
+ * `box` holds the text outside the editor: { draft, first }, where `first` is how it started.
+ */
+const openKept = (Editor, start, name, opts, box = {}) => openDialog((close) => html`<${Editor} start=${start} box=${box} close=${close} />`, { ...opts, onClose: (saved) => {
+  if (!saved && JSON.stringify(box.draft) !== box.first) toast(`${name} not saved`, { action: 'Keep editing', onAction: () => openKept(Editor, start, name, opts, box), ms: 12000 });
+} });
+const keep = (box, draft) => { box.draft = draft; box.first ??= JSON.stringify(draft); };
+
 const VALUELESS = ['attachment'];
-function RuleEditor({ start, close }) {
+function RuleEditor({ start, box, close }) {
   const exists = !!start?.id && !!byId('rules', start.id);
   // Suggest a folder of the account this mail comes in on.
   const custom = customFolders(state), account = start?.account || start?.when?.find((c) => c.field === 'account')?.value
     || (start?.when?.length && state.messages.find((m) => ruleMatches(m, { match: 'any', when: start.when }))?.account) || accountOf(state.settings.defaultAccount).id;
   const target = (custom.find((f) => f.account === account) || custom[0])?.id || 'archive';
-  const filled = (a) => ({ ...a, ...(a.do === 'move' && !a.value && { value: target }), ...(a.do === 'category' && !a.value && { value: state.categories[0]?.id || '' }) });
-  const [r, setR] = useState(() => ({
+  const filled = (a) => ({ ...a, ...(a.do === 'move' && !folderOptions().some((f) => f.v === a.value) && { value: target }), ...(a.do === 'category' && !a.value && { value: state.categories[0]?.id || '' }) });
+  const [r, setR] = useState(() => box.draft || ({
     id: exists ? start.id : uid('r'), name: start?.name || '', on: start?.on ?? true, match: start?.match || 'all', stop: !!start?.stop,
     when: start?.when?.length ? start.when.map((c) => ({ field: 'from', op: 'contains', value: '', ...c })) : [{ field: 'from', op: 'contains', value: '' }],
     then: (start?.then?.length ? start.then : [{ do: 'move' }]).map(filled),
   }));
+  keep(box, r);
   const [tried, setTried] = useState(false), [also, setAlso] = useState(false), form = useRef();
   const patch = (p) => setR({ ...r, ...p }), swap = (list, i, v) => list.map((x, j) => (j === i ? { ...x, ...v } : x));
-  const blank = (c) => !VALUELESS.includes(c.field) && !String(c.value ?? '').trim();
+  const gone = (c) => c.field === 'account' && !byId('accounts', c.value), blank = (c) => gone(c) || (!VALUELESS.includes(c.field) && !String(c.value ?? '').trim());
   const hits = state.messages.filter((m) => m.folder === 'inbox' && ruleMatches(m, r)).length;
   const setField = (i, field) => { const f = FIELDS.find((x) => x.id === field), old = r.when[i]; patch({ when: swap(r.when, i, { field, op: f.ops.includes(old.op) ? old.op : f.ops[0], value: field === 'account' ? account : old.field === 'account' || field === 'attachment' ? '' : old.value }) }); };
   const setTarget = async (i, v) => {
@@ -346,8 +365,8 @@ function RuleEditor({ start, close }) {
   const save = (e) => {
     e.preventDefault();
     const at = r.when.findIndex(blank);
-    if (at >= 0) { setTried(true); form.current.querySelectorAll('.cond')[at].querySelector('.val input')?.focus(); return; }
-    const rule = { ...r, name: r.name.trim() || suggestion(r), when: r.when.map((c) => ({ ...c, value: typeof c.value === 'string' ? c.value.trim() : c.value })) };
+    if (at >= 0) { setTried(true); form.current.querySelectorAll('.cond')[at].querySelector('.val input, .val select')?.focus(); return; }
+    const rule = { ...r, then: r.then.map(filled), name: r.name.trim() || suggestion(r), when: r.when.map((c) => ({ ...c, value: typeof c.value === 'string' ? c.value.trim() : c.value })) };
     transact(exists ? 'Rule saved' : 'Rule created', (t) => (exists ? t.set('rules', rule.id, rule) : t.add('rules', rule)), { quiet: also && hits > 0 });
     close(true);
     if (also && hits > 0) runRule(rule);
@@ -362,14 +381,14 @@ function RuleEditor({ start, close }) {
         ${r.when.map((c, i) => html`<div class="cond" key=${i}>
           <${Select} label=${`Condition ${i + 1}, what to check`} value=${c.field} options=${FIELDS.map((f) => ({ v: f.id, label: f.label }))} onChange=${(v) => setField(i, v)} />
           <${Select} label=${`Condition ${i + 1}, how`} value=${c.op} options=${(FIELDS.find((f) => f.id === c.field) || FIELDS[0]).ops.map((o) => ({ v: o, label: OPS[o] }))} onChange=${(op) => patch({ when: swap(r.when, i, { op }) })} />
-          <span class="val">${c.field === 'account' ? html`<${Select} label=${`Condition ${i + 1}, account`} value=${c.value} options=${state.accounts.map((a) => ({ v: a.id, label: a.label }))} onChange=${(value) => patch({ when: swap(r.when, i, { value }) })} />`
+          <span class="val">${c.field === 'account' ? html`<${Select} label=${`Condition ${i + 1}, account`} aria-invalid=${tried && gone(c) ? 'true' : undefined} value=${gone(c) ? '' : c.value} options=${[...(gone(c) ? [{ v: '', label: 'Choose an account' }] : []), ...state.accounts.map((a) => ({ v: a.id, label: a.label }))]} onChange=${(value) => patch({ when: swap(r.when, i, { value }) })} />`
             : !VALUELESS.includes(c.field) && html`<input type="text" autocomplete="off" aria-label=${`Condition ${i + 1}, text`} aria-invalid=${tried && blank(c) ? 'true' : undefined} placeholder=${{ from: 'Name or address', to: 'Name or address', subject: 'Words in the subject', body: 'Words in the message' }[c.field]} value=${c.value} onInput=${(e) => patch({ when: swap(r.when, i, { value: e.target.value }) })} />`}</span>
           <${IconBtn} n="x" label=${`Remove condition ${i + 1}`} disabled=${r.when.length < 2} onClick=${() => patch({ when: r.when.filter((_, j) => j !== i) })} /></div>`)}
         ${tried && r.when.some(blank) && html`<p class="err" role="alert">Fill in the empty condition or remove it.</p>`}
         <div><${Btn} small icon="plus" onClick=${() => patch({ when: [...r.when, { field: 'subject', op: 'contains', value: '' }] })}>Add condition<//></div>
       </section>
       <section class="grp"><header><h4>Do this</h4></header>
-        ${r.then.map((a, i) => { const kind = ACTIONS.find((x) => x.id === a.do)?.value; return html`<div class="cond act" key=${i}>
+        ${r.then.map(filled).map((a, i) => { const kind = ACTIONS.find((x) => x.id === a.do)?.value; return html`<div class="cond act" key=${i}>
           <${Select} label=${`Action ${i + 1}`} value=${a.do} options=${actions.map((x) => ({ v: x.id, label: x.label }))} onChange=${(v) => patch({ then: r.then.map((x, j) => (j === i ? filled({ do: v }) : x)) })} />
           <span class="val">${kind === 'folder' && html`<${Select} label=${`Action ${i + 1}, folder`} value=${a.value} options=${[...folderOptions(), { v: '+', label: 'New folder' }]} onChange=${(v) => setTarget(i, v)} />`}
             ${kind === 'category' && html`<${Select} label=${`Action ${i + 1}, category`} value=${a.value} options=${state.categories.map((x) => ({ v: x.id, label: x.name }))} onChange=${(v) => setTarget(i, v)} />`}</span>
@@ -393,7 +412,7 @@ function suggestion(r) {
   return { from: `Mail from ${v}`, to: `Mail to ${v}`, subject: `Subject: ${v}`, body: `Mentions ${v}` }[c.field] || 'New rule';
 }
 /** Edit a rule, or start one from partial fields such as { name, when: [{ field: 'from', op: 'is', value }] }. */
-export const openRuleEditor = (partialRule) => { openDialog((close) => html`<${RuleEditor} start=${partialRule} close=${close} />`, { label: partialRule?.id && byId('rules', partialRule.id) ? 'Edit rule' : 'New rule', width: 680, cls: 'set set-rule' }); };
+export const openRuleEditor = (partialRule) => { openKept(RuleEditor, partialRule, 'Rule', { label: partialRule?.id && byId('rules', partialRule.id) ? 'Edit rule' : 'New rule', width: 680, cls: 'set set-rule' }); };
 
 function Rules() {
   const list = state.rules;
@@ -417,8 +436,9 @@ function Rules() {
 }
 
 // --- templates --------------------------------------------------------------------------------------
-function TemplateEditor({ start, close }) {
-  const [t0, set] = useState({ name: start?.name || '', subject: start?.subject || '', html: start?.html || '' }), [bad, setBad] = useState(''), name = useRef();
+function TemplateEditor({ start, box, close }) {
+  const [t0, set] = useState(box.draft || { name: start?.name || '', subject: start?.subject || '', html: start?.html || '' }), [bad, setBad] = useState(''), name = useRef();
+  keep(box, t0);
   const save = (e) => {
     e.preventDefault();
     if (!t0.name.trim()) { setBad('Give the template a name, so you can find it while writing.'); name.current.focus(); return; }
@@ -433,7 +453,7 @@ function TemplateEditor({ start, close }) {
     <div class="field"><label>Text</label><${RichText} tall label="Template text" placeholder="Write the text you send often" value=${t0.html} onChange=${(v) => set((x) => ({ ...x, html: v }))} /></div>
   </div><footer class="dfoot"><${Btn} onClick=${() => close()}>Cancel<//><${Btn} kind="solid" type="submit">Save template<//></footer></form>`;
 }
-const editTemplate = (tpl) => openDialog((close) => html`<${TemplateEditor} start=${tpl} close=${close} />`, { label: tpl ? 'Edit template' : 'New template', width: 600, cls: 'set set-tpl' });
+const editTemplate = (tpl) => openKept(TemplateEditor, tpl, 'Template', { label: tpl ? 'Edit template' : 'New template', width: 600, cls: 'set set-tpl' });
 function Templates() {
   return html`
     <p class="lead">Texts you send often. Insert one while writing a message.</p>

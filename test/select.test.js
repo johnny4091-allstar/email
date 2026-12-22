@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { badge, conversations, customFolders, folderAccount, folderName, hasTabs, inLoc, isSnoozed, knownPeople, listMessages, tabUnread, threadMessages } from '../js/select.js';
+import { badge, conversations, customFolders, folderAccount, folderName, hasTabs, inLoc, isSnoozed, knownPeople, listMessages, strays, tabUnread, threadMessages } from '../js/select.js';
 
 const HOUR = 36e5, now = Date.now();
 const priya = { name: 'Priya Nair', email: 'priya@northline.example' }, amara = { name: 'Amara Osei', email: 'amara@northline.example' };
@@ -183,4 +183,24 @@ test('folders know their names and owners', () => {
 test('known people: contacts first, no duplicates, not yourself, no robots', () => {
   const s = { ...world([mail({ from: { name: 'Priya N', email: 'Priya@northline.example' }, cc: [amara] }), mail({ from: { name: 'Bank', email: 'no-reply@bank.example' } })]), contacts: [{ id: 'p1', name: 'Priya Nair', email: priya.email }, { id: 'p2', name: 'No address' }] };
   assert.deepEqual(knownPeople(s), [{ name: 'Priya Nair', email: priya.email, contact: 'p1' }, { name: 'Amara Osei', email: amara.email }]);
+});
+
+test('text that has not come yet: rows are drawn from the preview and the size', () => {
+  const state = world([mail({ html: undefined, preview: 'About timber', size: 5000 })]);
+  const [row] = conversations(state, screen());
+  assert.equal(row.size, 5000);
+  assert.equal(conversations(state, screen({ query: 'timber' })).length, 1);
+});
+
+test('rows are remembered until something they are made from changes', () => {
+  const state = world([mail(), mail()]), ui = screen(), first = conversations(state, ui);
+  assert.equal(conversations(state, ui), first);
+  assert.notEqual(conversations(state, screen({ sort: 'from', sortDir: 1 })), first);
+  state.messages = [...state.messages, mail()];
+  assert.equal(conversations(state, ui).length, 3);
+});
+
+test('strays: mail in a folder that its account does not have', () => {
+  const state = world([mail({ folder: 'f-fjord' }), mail({ folder: 'f-fjord', account: 'gmail' }), mail({ folder: 'f-gone' }), mail()]);
+  assert.deepEqual(strays(state).map((m) => m.folder), ['f-fjord', 'f-gone']);
 });

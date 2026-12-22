@@ -6,6 +6,7 @@ import { readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promises as dns } from 'node:dns';
 import { MailError } from '../src/util.js';
+import { wakeTimes } from './wake.js';
 
 const safeId = (id) => { if (!/^[\w-]{1,120}$/.test(id)) throw new Error('Bad file id'); return id; };
 
@@ -21,7 +22,7 @@ export function nodeHost({ dir, platform = 'test', version = '0', services = {},
   };
   const listeners = {};
   const memory = new Map();
-  return {
+  const host = {
     platform, version, dir, services,
     db: {
       async run(statements) {
@@ -35,7 +36,7 @@ export function nodeHost({ dir, platform = 'test', version = '0', services = {},
         sqlite.exec('BEGIN IMMEDIATE');
         try { const out = statements.map(one); sqlite.exec('COMMIT'); return out; } catch (e) { sqlite.exec('ROLLBACK'); throw e; }
       },
-      close: () => sqlite.close(),
+      close: () => { wake.close(); sqlite.close(); },
     },
     async http(url, { method = 'GET', headers = {}, body, timeout = 30000, redirect = 'follow' } = {}) {
       const u = new URL(url);
@@ -63,8 +64,11 @@ export function nodeHost({ dir, platform = 'test', version = '0', services = {},
     notify: shell.notify || (async () => {}), dismiss: shell.dismiss || (async () => {}), badge: shell.badge || (async () => {}),
     openExternal: shell.openExternal || (async () => {}),
     online: shell.online || (() => true),
-    on: (event, fn) => { (listeners[event] ??= new Set()).add(fn); return () => listeners[event].delete(fn); },
-    fire: (event, data) => listeners[event]?.forEach((fn) => fn(data)),
+    on: (event, fn) => { (listeners[event] ??= new Set()).add(fn); if (event === 'wake') setTimeout(() => wake.due().catch(() => {}), 0); return () => listeners[event].delete(fn); },
+    fire: (event, data) => Promise.all([...(listeners[event] || [])].map(async (fn) => fn(data))),
+    wakeAt: (key, at) => wake.wakeAt(key, at), // see wake.js: due times arrive as the event 'wake'
     log: shell.log || (() => {}),
   };
+  const wake = wakeTimes({ db: host.db, fire: host.fire });
+  return host;
 }

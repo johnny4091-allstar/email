@@ -5,6 +5,7 @@
 import { build } from 'esbuild';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url)), want = process.argv.slice(2), all = !want.length;
@@ -22,10 +23,17 @@ export function appPage(page, policy = POLICY) {
   return page.replace('<meta charset="utf-8">', `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${policy}">`);
 }
 
+// The preview's mailbox stays out of the apps. Its pictures are drawn for the names its messages use ('cabin-hero'); a real message
+// with such a name would get one of them, so the apps have none.
+const LEFT_OUT = ['js/data/sample.js', 'js/data/pictures.js'];
+const NO_PICTURES = '// The apps have no sample pictures.\nexport const pictureUrl = () => null;\n';
+
 export async function buildUi(out) {
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
-  for (const d of ['js', 'css', 'vendor']) await cp(`${root}/${d}`, `${out}/${d}`, { recursive: true });
+  const skip = new Set(LEFT_OUT.map((f) => join(root, f)));
+  for (const d of ['js', 'css', 'vendor']) await cp(join(root, d), `${out}/${d}`, { recursive: true, filter: (from) => !skip.has(from) });
+  await writeFile(`${out}/js/data/pictures.js`, NO_PICTURES);
   const page = appPage(await readFile(`${root}/index.html`, 'utf8'));
   await writeFile(`${out}/index.html`, page);
 }

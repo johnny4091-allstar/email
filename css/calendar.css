@@ -189,6 +189,17 @@
 @media (hover: none) { .cal-side .cal-row .ib { opacity: 1; } }
 @media (pointer: coarse) { .cal-side .md button { height: 38px; } .cal-side .md .today::before { inset-block-start: 6px; } .cal-side .md .busy::after { bottom: 4px; } }
 
+.cal-side .cal-row label > .ico { flex: none; color: var(--mute); }
+.cal-trouble { display: flex; align-items: flex-start; gap: 8px; margin: 14px 5px 0; font-size: 13px; color: var(--mute); }
+.cal-trouble .ico { flex: none; margin-top: 1px; color: var(--warn); }
+.cal-trouble p { min-width: 0; overflow-wrap: anywhere; }
+.cal-trouble .acts { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.cal-trouble b { display: block; color: var(--ink); font-weight: 600; }
+.cal-trouble button { padding: 4px 0; font-weight: 600; color: var(--link); }
+.cal-trouble button:hover { text-decoration: underline; }
+.cal-trouble button:disabled { color: var(--mute); text-decoration: none; }
+@media (pointer: coarse) { .cal-trouble button { min-height: 44px; } }
+
 /* details, quick form, day list */
 .cal-pop .info > header, .cal-pop .day-pop > header { display: flex; align-items: flex-start; gap: 10px; padding: 12px 8px 4px 16px; }
 .cal-pop header h2 { flex: 1; padding: 6px 0; font-size: 17px; overflow-wrap: anywhere; }
@@ -202,7 +213,9 @@
 .cal-pop .facts > .mid > .ico { margin-top: 0; }
 .cal-pop .facts p { flex: 1; overflow-wrap: anywhere; }
 .cal-pop .facts p small, .cal-inv .facts p small { display: block; }
-.cal-pop .cal-name { display: flex; align-items: center; gap: 8px; }
+.cal-pop .cal-name { display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; }
+.cal-pop .off { color: var(--red); }
+.cal-pop .facts > .off > .ico { color: inherit; }
 .cal-pop .notes { max-height: 130px; white-space: pre-line; }
 .cal-pop .guests, .cal-inv .guests { flex: 1; margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; }
 .cal-pop .guests { max-height: 176px; }
@@ -213,7 +226,7 @@
 .cal-pop .is-no, .cal-inv .is-no { color: var(--red); }
 .cal-pop .is-maybe, .cal-inv .is-maybe { color: var(--warn); }
 .cal-pop .ask { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--line); }
-.cal-pop .ask b { flex: 1; font-weight: 600; white-space: nowrap; }
+.cal-pop .ask b { flex: 1 0 auto; font-weight: 600; white-space: nowrap; }
 .cal-pop .answers, .cal-inv .answers { display: flex; gap: 6px; }
 .cal-pop .answers button, .cal-inv .answers button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: var(--r); font-weight: 550; background: var(--paper); }
 .cal-pop .answers button { font-size: 13px; }
@@ -238,7 +251,9 @@
 .cal-pop input[aria-invalid], .cal-edit input[aria-invalid] { border-color: var(--red); }
 
 /* editor */
+.cal-edit .own { display: grid; gap: 14px; }
 .cal-edit .when, .cal-edit .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; align-items: start; }
+.cal-edit .pair > :only-child { grid-column: 1 / -1; }
 .cal-edit .dt { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 124px); gap: 6px; }
 .cal-edit .dt > :only-child { grid-column: 1 / -1; }
 .cal-edit .ev-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 20px; } /* no min-height: in a scrolling grid it would become the row height */
@@ -272,6 +287,8 @@
 .cal-inv .in { display: grid; gap: 12px; padding: 14px; }
 .cal-inv h3 { margin-bottom: 8px; font-size: 16px; overflow-wrap: anywhere; }
 .cal-inv .facts { gap: 6px; }
+.cal-inv .facts > [class^="is-"] > .ico { color: inherit; }
+.cal-inv .note { grid-column: 1 / -1; }
 .cal-inv .guests { gap: 2px; }
 .cal-inv .guests li { justify-content: flex-start; }
 .cal-inv .guests li .clip { flex: 0 1 auto; }

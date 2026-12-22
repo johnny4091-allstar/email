@@ -201,8 +201,9 @@ function meet(state) {
   for (const c of state.contacts) if (c.email) seen.set(c.email.toLowerCase(), { name: c.name, email: c.email, contact: c.id });
   const mine = new Set(state.accounts.map((a) => a.email.toLowerCase()));
   for (const m of state.messages) if (m.folder !== 'junk') for (const p of [m.from, ...(m.to || []), ...(m.cc || [])]) {
-    const k = p?.email?.toLowerCase();
-    if (k && !seen.has(k) && !mine.has(k) && !/no-?reply/.test(k)) seen.set(k, { name: p.name, email: p.email });
+    const k = p?.email?.toLowerCase(), had = k && seen.get(k);
+    if (had && !had.name && p.name) had.name = p.name; // written to by address alone the last time
+    if (k && !had && !mine.has(k) && !/no-?reply/.test(k)) seen.set(k, { name: p.name, email: p.email });
   }
   return [...seen.values()];
 }

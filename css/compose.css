@@ -88,6 +88,7 @@
 .compose .cz-text a { text-decoration: underline; cursor: text; }
 .compose .cz-text img { max-width: 100%; height: auto; border-radius: 4px; vertical-align: bottom; }
 .compose .cz-text img:not([src]) { display: none; }
+.compose .cz-text img[data-wait]:not([src]), .compose .cz-text img[data-lost]:not([src]) { display: inline-block; width: 120px; height: 80px; border: 1px dashed var(--line-2); background: var(--tint); }
 .compose .cz-text table { max-width: 100%; border-collapse: collapse; }
 .compose .cz-text pre { white-space: pre-wrap; }
 .compose .cz-text [data-signature] { color: var(--mute); font-size: 14px; }
@@ -114,6 +115,9 @@
 .compose .cz-files b { font-weight: 550; font-size: 13px; line-height: 1.3; }
 .compose .cz-files small { line-height: 1.3; }
 .compose .cz-files img { flex: none; width: 30px; height: 30px; object-fit: cover; border-radius: 4px; }
+.compose .cz-files .cz-coming > * { opacity: 0.65; }
+.compose .cz-files .cz-coming > .cz-x { opacity: 1; }
+.compose .cz-size { display: flex; align-items: center; gap: 7px; padding: 0 16px 10px; font-size: 13px; color: var(--mute); }
 .compose .cz-fi { flex: none; display: grid; place-items: center; width: 30px; height: 30px; color: var(--mute); }
 .compose .cz-files .cz-x { align-self: stretch; width: 32px; border-radius: var(--r); }
 
@@ -148,10 +152,18 @@ body:has(.cdock .is-bar, .cdock .cz-more) .reader { padding-bottom: calc(var(--r
   .compose .cz-text { padding-inline: 12px; }
   .compose .cz-earlier { margin-inline: 12px; }
   .compose .cz-files { padding-inline: 12px; }
+  .compose .cz-size { padding-inline: 12px; }
   .compose .cz-files li { flex-basis: 100%; max-width: none; }
   .compose .cz-tools { padding-left: 6px; }
   .compose .cz-send { padding-left: 12px; }
   .compose .cz-list { left: 12px; }
+}
+
+/* a finger needs more room than a pointer */
+@media (pointer: coarse) {
+  .compose .cz-chip .cz-x { position: relative; width: 32px; }
+  .compose .cz-chip .cz-x::after { content: ''; position: absolute; inset: -5px -6px -5px 0; }
+  .compose .cz-files .cz-x { width: 44px; }
 }
 
 /* when the buttons do not all fit, the row scrolls and its end fades out to show it */
@@ -166,3 +178,7 @@ body:has(.cdock .is-bar, .cdock .cz-more) .reader { padding-bottom: calc(var(--r
 .cz-pop .cz-link-foot { display: flex; justify-content: flex-end; gap: 8px; }
 .cz-pop .cz-error, .cz-dialog .cz-error { display: flex; align-items: center; gap: 7px; color: var(--red); }
 .cz-dialog .cz-when { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.cz-dialog .cz-note { font-size: 13px; color: var(--mute); }
+
+/* what became of a sent message, above its text */
+.mail .ban > .cz-ways { flex: none; display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }

@@ -4,6 +4,8 @@ import { state, ui, setUI, setSettings, useApp, byId, undo as undoLast, canUndo 
 import { ROLES, conversations, threadMessages, customFolders, isSnoozed, knownPeople } from '../select.js';
 import { DAY, at, laterPresets, fmtStamp, fmtWhen, toDateInput, toTimeInput, fromInputs } from '../lib/dates.js';
 import * as act from '../actions.js';
+import { backend, platform } from '../backend.js';
+import * as mail from './mail.js';
 import { openAddAccount } from './accounts.js';
 import { openEventEditor } from './calendar.js';
 import { openContactEditor } from './people.js';
@@ -81,6 +83,13 @@ function findMail() {
   const box = document.getElementById('search');
   if (!box) return false;
   box.focus(); box.select?.();
+}
+
+/** The newest message of the open conversation, or of the chosen one, on paper. */
+function printOpen({ rows }) {
+  const m = rows.length === 1 && lastOf(rows[0]);
+  if (!m) return false;
+  mail.print(m);
 }
 
 /** The message a reply answers: the newest one that is not a draft. */
@@ -170,11 +179,14 @@ export const snoozeMenuItems = (rowIds) => [
 //   all: works in every view (others need Mail)   field: also while typing   repeat: when the key is held down
 //   run(ctx) returns false when there is nothing to do, and then the browser keeps the key.
 //   icon: shown in the palette   needs: only offered there while conversations are chosen
+// APP: keys that a browser keeps for itself. The apps have them.
+const APP = (...keys) => (backend ? keys : []);
 const COMMANDS = [
   { id: 'new', group: 'Write', label: 'New message', icon: 'square-pen', words: 'compose write email mail', outlook: ['N', 'Ctrl+N'], gmail: ['C', 'Ctrl+N'], run: () => { act.openCompose(); } },
   { id: 'reply', group: 'Write', label: 'Reply', icon: 'reply', needs: true, words: 'answer', outlook: ['R', 'Ctrl+R'], gmail: ['R'], run: answer((m) => act.reply(m)) },
   { id: 'replyall', group: 'Write', label: 'Reply all', icon: 'reply-all', needs: true, words: 'answer everyone', outlook: ['Shift+R', 'Ctrl+Shift+R'], gmail: ['A'], run: answer((m) => act.reply(m, true)) },
   { id: 'forward', group: 'Write', label: 'Forward', icon: 'forward', needs: true, words: 'pass on', outlook: ['Shift+F', 'Ctrl+F'], gmail: ['F'], run: answer((m) => act.forward(m)) },
+  ...(backend ? [{ id: 'print', group: 'Sort out', label: 'Print', icon: 'printer', needs: true, words: 'paper pdf', outlook: ['Ctrl+P'], gmail: ['Ctrl+P'], when: () => !!mail.print, run: printOpen }] : []),
 
   // Handled by the composer itself; listed so they can be looked up.
   ...[['send', 'Send', 'Ctrl+Enter'], ['save', 'Save the draft', 'Ctrl+S'], ['bold', 'Bold', 'Ctrl+B'], ['italic', 'Italic', 'Ctrl+I'], ['underline', 'Underline', 'Ctrl+U'], ['link', 'Link, with text selected', 'Ctrl+K'], ['minimise', 'Minimise the window', 'Escape']]
@@ -199,7 +211,7 @@ const COMMANDS = [
   { id: 'open', group: 'Move around', label: 'Open, then read with the arrow keys', outlook: ['Enter'], gmail: ['O', 'Enter'], run: openRow },
   { id: 'list', group: 'Move around', label: 'Back to the list', outlook: [], gmail: ['U'], run: toList },
   { id: 'close', group: 'Move around', label: 'Close, clear the selection or the search', outlook: ['Escape'], gmail: ['Escape'], run: backOut },
-  { id: 'search', group: 'Move around', label: 'Search mail', icon: 'search', all: true, words: 'find', outlook: ['/', 'Ctrl+E'], gmail: ['/'], run: findMail },
+  { id: 'search', group: 'Move around', label: 'Search mail', icon: 'search', all: true, words: 'find', outlook: ['/', 'Ctrl+E', ...APP('F3')], gmail: ['/', ...APP('Ctrl+F', 'F3')], run: findMail },
 
   { id: 'inbox', group: 'Go to', label: 'Inbox', all: true, outlook: ['G I'], gmail: ['G I'], run: go('inbox') },
   { id: 'flagged', group: 'Go to', label: 'Flagged', all: true, outlook: ['G S'], gmail: ['G S'], run: go('flagged') },
@@ -211,12 +223,17 @@ const COMMANDS = [
   { id: 'todo', group: 'Go to', label: 'To do', icon: 'circle-check', all: true, field: true, words: 'tasks lists view', outlook: ['G K', 'Ctrl+4'], gmail: ['G K'], run: view('todo') },
 
   { id: 'palette', group: 'Everywhere', label: 'Find a command', all: true, field: true, outlook: ['Ctrl+K', 'Ctrl+Shift+P'], gmail: ['Ctrl+K', 'Ctrl+Shift+P'], run: () => { openPalette(); } },
-  { id: 'sync', group: 'Everywhere', label: 'Check for mail', icon: 'refresh-cw', all: true, field: true, words: 'sync refresh receive', outlook: ['F9'], gmail: ['F9'], run: () => { act.sync(); } },
+  { id: 'sync', group: 'Everywhere', label: 'Check for mail', icon: 'refresh-cw', all: true, field: true, words: 'sync refresh receive', outlook: ['F9', ...APP('F5')], gmail: ['F9', ...APP('F5')], run: () => { act.sync(); } },
   { id: 'shortcuts', group: 'Everywhere', label: 'Keyboard shortcuts', icon: 'keyboard', all: true, words: 'keys hotkeys help', outlook: ['?'], gmail: ['?'], run: () => { openShortcuts(); } },
+  ...(platform === 'windows' ? [
+    { id: 'shut', group: 'Everywhere', label: 'Close what is open, then the window', outlook: ['Ctrl+W'], gmail: ['Ctrl+W'] },
+    { id: 'size', group: 'Everywhere', label: 'Larger, smaller, normal size', outlook: ['Ctrl+Plus', 'Ctrl+Minus', 'Ctrl+0'], gmail: ['Ctrl+Plus', 'Ctrl+Minus', 'Ctrl+0'] },
+  ] : []),
 ];
+const offered = (c) => !c.when || c.when();
 const GROUPS = ['Write', 'Sort out', 'Mark', 'Move around', 'Go to', 'Everywhere', 'While writing'];
 
-const CAPS = { ArrowDown: '\u2193', ArrowUp: '\u2191', Escape: 'Esc', Delete: 'Del', Insert: 'Ins', ...(MAC && { Ctrl: 'Cmd' }) };
+const CAPS = { Plus: '+', Minus: '-', ArrowDown: '\u2193', ArrowUp: '\u2191', Escape: 'Esc', Delete: 'Del', Insert: 'Ins', ...(MAC && { Ctrl: 'Cmd' }) };
 /** 'Ctrl+Shift+V' and 'G I' to key names. */
 const caps = (combo) => (combo.length > 1 ? combo.split(/[+ ]/) : [combo]).map((k) => CAPS[k] || k);
 const keyText = (combo) => caps(combo).join(combo.startsWith('G ') ? ' then ' : ' ');
@@ -273,7 +290,7 @@ export function keyAction(event, { showView = show, undo = undoWithToast } = {})
   else if (combo === 'G') { if (!e.repeat) gUntil = Date.now() + 1500; return; }
   gUntil = 0;
 
-  const set = activeSet(), c = COMMANDS.find((x) => x.run && x[set].includes(combo));
+  const set = activeSet(), c = COMMANDS.find((x) => x.run && x[set].includes(combo) && offered(x));
   if (!c || (typing && !c.field) || (!c.all && ui.view !== 'mail')) return;
   if (e.repeat && !c.repeat) { e.preventDefault(); return; }
   if (combo === 'Enter' && el.closest('button, a[href], summary, input, [role="button"]') && !el.matches('#list .hit')) return; // the control answers itself
@@ -285,6 +302,14 @@ export function keyAction(event, { showView = show, undo = undoWithToast } = {})
   if (c.run({ rows: c.needs ? chosen() : [], showView, undo }) !== false) e.preventDefault();
 }
 
+/** The apps: keys that work everywhere, also in a dialog and while something is typed. Called before anything else sees the key. */
+export function appKeys(e, { closeFront, closeWindow }) {
+  const combo = e.isComposing ? null : comboOf(e);
+  if (['Ctrl+W', 'Ctrl+F4'].includes(combo)) { e.preventDefault(); e.stopPropagation(); if (!e.repeat && !closeFront()) closeWindow?.(); }
+  // While writing, these would act on the message behind it, which nobody sees.
+  else if (['Ctrl+P', 'Ctrl+R', 'Ctrl+Shift+R', 'Ctrl+F5'].includes(combo) && (layersOpen() || writing() || isField(e.composedPath()[0]))) e.preventDefault();
+}
+
 // --- shortcuts dialog -------------------------------------------------------------------------------
 const norm = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
@@ -293,13 +318,13 @@ function Shortcuts({ close }) {
   const set = activeSet(), [q, setQ] = useState('');
   const words = norm(q).split(/[\s+]+/).filter(Boolean);
   const fits = (c) => { const text = ` ${norm(`${c.label} ${c.group} ${c.words || ''} ${c[set].map((k) => `${k.replace(/\+/g, ' ')} ${caps(k).join(' ')}`).join(' ')}`)}`; return words.every((w) => (w.length > 1 ? text.includes(w) : text.includes(` ${w} `) || text.endsWith(` ${w}`))); };
-  const groups = GROUPS.map((name) => ({ name, list: COMMANDS.filter((c) => c.group === name && c[set].length && fits(c)) })).filter((g) => g.list.length);
+  const groups = GROUPS.map((name) => ({ name, list: COMMANDS.filter((c) => c.group === name && c[set].length && offered(c) && fits(c)) })).filter((g) => g.list.length);
   return html`<${DialogHead} title="Keyboard shortcuts" onClose=${close} />
     <div class="ktools"><span class="seek"><${Icon} n="search" size=${16} /><input type="search" data-autofocus=${matchMedia('(pointer: coarse)').matches ? undefined : ''} aria-label="Search shortcuts" placeholder="Search shortcuts" autocomplete="off" value=${q} onInput=${(e) => setQ(e.target.value)} /></span>
       <${Segmented} label="Shortcut set" value=${set} onChange=${(keys) => setSettings({ keys })} options=${[{ v: 'outlook', label: 'Outlook' }, { v: 'gmail', label: 'Gmail' }]} /></div>
     <div class="dbody" tabindex="0" role="region" aria-label="List of shortcuts"><div class="kgroups">${groups.map((g) => html`<section key=${g.name}><h3>${g.name}</h3><dl>${g.list.map((c) => html`<div key=${c.id}><dt>${c.label}</dt><dd>${c[set].map((k, i) => html`${i > 0 && html`<i>or</i>`}<${Keys} key=${k} combo=${k} />`)}</dd></div>`)}</dl></section>`)}</div>
       ${!groups.length && html`<p class="none">No shortcut matches "${q.trim()}".</p>`}
-      ${!words.length && set === 'outlook' && html`<p class="kept">Browsers keep some keys to themselves, often ${CAPS.Ctrl || 'Ctrl'}+N and ${CAPS.Ctrl || 'Ctrl'}+1 to 4. The other key in the list does the same.</p>`}</div>`;
+      ${!backend && !words.length && set === 'outlook' && html`<p class="kept">Browsers keep some keys to themselves, often ${CAPS.Ctrl || 'Ctrl'}+N and ${CAPS.Ctrl || 'Ctrl'}+1 to 4. The other key in the list does the same.</p>`}</div>`;
 }
 export function openShortcuts() { openDialog((close) => html`<${Shortcuts} close=${close} />`, { label: 'Keyboard shortcuts', width: 860, cls: 'shortcuts' }); }
 
@@ -329,7 +354,7 @@ function paletteItems(rows) {
   const chosenRows = act.rowsFor(rows), one = rows.length === 1 && lastOf(rows[0]), files = act.fileable(rows).length > 0, naps = act.snoozable(rows).length > 0;
 
   for (const c of COMMANDS) {
-    if (!c.icon || (c.needs && !rows.length) || (['reply', 'replyall', 'forward'].includes(c.id) && !one) || (c.id === 'undo' && !canUndo())) continue;
+    if (!c.icon || !offered(c) || (c.needs && !rows.length) || (['reply', 'replyall', 'forward'].includes(c.id) && !one) || (c.id === 'undo' && !canUndo())) continue;
     if (c.id === 'read' && chosenRows.length && !chosenRows.some((x) => x.unread)) continue;
     if (c.id === 'unread' && chosenRows.some((x) => x.unread)) continue;
     if ((['archive', 'junk', 'move'].includes(c.id) && !files) || (c.id === 'snooze' && !naps)) continue;
@@ -388,14 +413,40 @@ function paletteItems(rows) {
   for (const m of state.messages) for (const p of [m.from, ...(m.to || [])]) { const k = p?.email?.toLowerCase(); if (k && !(last.get(k) > m.date)) last.set(k, m.date); }
   for (const p of knownPeople(state)) {
     const name = p.name || p.email, when = last.get(p.email.toLowerCase()) || 0, find = () => { show('mail'); setUI({ query: `from:${p.email}`, picked: [], reading: false }); };
-    add('person', { id: `to-${p.email}`, label: `Write to ${name}`, hint: p.email, person: p, when, words: 'new message compose email', run: () => act.openCompose({ to: [{ name: p.name || '', email: p.email }] }) });
+    add('person', writeTo(p, when));
     add('person2', { id: `from-${p.email}`, label: `Mail from ${name}`, icon: 'search', when, words: `find ${p.email}`, run: find });
     if (p.contact) add('person2', { id: `card-${p.email}`, label: `Contact: ${name}`, icon: 'contact', when, words: `${p.email} people`, run: () => { setUI({ contactId: p.contact }); show('people'); } });
   }
   const threads = new Map();
   for (const m of state.messages) if (!['trash', 'junk', 'outbox'].includes(m.folder)) { const t = threads.get(m.thread) || { all: [] }; t.all.push(m); if (!t.m || m.date > t.m.date) t.m = m; threads.set(m.thread, t); }
-  for (const [id, { m, all }] of threads) add('talk', { id: `t-${id}`, label: (m.subject || '(no subject)').replace(/^((re|fwd?):\s*)+/i, ''), hint: `${m.from.name || m.from.email}, ${fmtStamp(m.date)}`, icon: 'message-square', when: m.date, words: [...new Set(all.flatMap((x) => [x.from.name, ...(x.to || []).map((p) => p.name)]))].join(' '), run: () => reveal(m.id) });
+  for (const [id, { m, all }] of threads) add('talk', { ...talk(m, id), when: m.date, words: [...new Set(all.flatMap((x) => [x.from.name, ...(x.to || []).map((p) => p.name)]))].join(' ') });
   return out;
+}
+const writeTo = (p, when = 0) => ({ id: `to-${p.email}`, label: `Write to ${p.name || p.email}`, hint: p.email, person: p, when, words: 'new message compose email', run: () => act.openCompose({ to: [{ name: p.name || '', email: p.email }] }) });
+const talk = (m, thread = m.thread) => ({ id: `t-${thread}`, label: (m.subject || '').replace(/^((re|fwd?):\s*)+/i, '') || '(no subject)', hint: `${m.from?.name || m.from?.email || 'Unknown'}, ${fmtStamp(m.date)}`, icon: 'message-square', run: () => reveal(m.id) });
+
+const NOBODY = { people: [], messages: [] };
+/** The apps: people and mail the engine knows beyond what is loaded here. They follow a moment after the rest. */
+function useMore(q) {
+  const [more, setMore] = useState(NOBODY), text = q.trim();
+  useEffect(() => {
+    if (!backend || text.length < 2) { setMore(NOBODY); return; }
+    let on = true;
+    const timer = setTimeout(async () => {
+      // The engine keeps one search at a time, so the one in the list behind this window has the right of way.
+      const mine = !ui.found, [people, found] = await Promise.all([backend.call('people', { query: text, limit: 8 }).catch(() => []), mine ? backend.call('search', { query: text, limit: 20 }).catch(() => null) : null]);
+      if (found && !ui.found) backend.call('search', { stop: true }).catch(() => {}); // what is on this device is enough here
+      if (on) setMore({ people: people || [], messages: found?.messages || [] });
+    }, 150);
+    return () => { on = false; clearTimeout(timer); };
+  }, [text]);
+  return more;
+}
+/** Put them behind what was found here, before "Search mail for". */
+function withMore(list, { people, messages }) {
+  const has = new Set(list.map((x) => x.id)), fresh = (x) => !has.has(x.id) && has.add(x.id), own = new Set(state.accounts.map((a) => a.email.toLowerCase()));
+  const add = [...people.filter((p) => p.email && !own.has(p.email.toLowerCase())).map((p) => writeTo(p)).filter(fresh).slice(0, 4), ...messages.map((m) => talk(m)).filter(fresh).slice(0, 7)];
+  return [...list.slice(0, -1), ...add, list.at(-1)];
 }
 
 const WEIGHT = { mail: 9, do: 8, go: 7, person: 7, mail2: 5, move: 5, set: 4, go2: 4, do2: 4, person2: 2, talk: 2, more: 0 };
@@ -425,10 +476,10 @@ function look(all, q) {
 
 function Palette({ rows, close }) {
   const all = useMemo(() => paletteItems(rows), []);
-  const [q, setQ] = useState(''), [at, setAt] = useState(0), box = useRef(), input = useRef(), moved = useRef(false);
+  const [q, setQ] = useState(''), [at, setAt] = useState(0), box = useRef(), input = useRef(), moved = useRef(false), more = useMore(q);
   useLayoutEffect(() => { input.current.focus(); }, []); // at once, so the first letters are not lost
   const pick = (kinds) => all.filter((x) => kinds.includes(x.kind));
-  const groups = (q.trim() ? [{ list: look(all, q) }] : [
+  const groups = (q.trim() ? [{ list: withMore(look(all, q), more) }] : [
     { name: rows.length > 1 ? `${rows.length} chosen conversations` : 'This conversation', list: pick(['mail']) },
     { name: 'Actions', list: pick(['do']) },
     { name: 'Go to', list: [all.find((x) => x.id === 'all-inbox'), ...pick(['go']).filter((x) => ['mail', 'calendar', 'people', 'todo'].includes(x.id))].filter((x) => x && x.id !== 'mail') },

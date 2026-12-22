@@ -1,9 +1,10 @@
 // Everything the app can do to mail. Views call these; none of them touch the page.
 import { state, ui, setUI, setSettings, setUndone, transact, remember, isSaved, uid, accountOf, byId } from './store.js';
 import { backend } from './backend.js';
-import { ask, checkMail, findMessage, loadThread, withBody } from './live.js';
+import { ask, checkMail, delivered, findMessage, loadThread, withBody } from './live.js';
 import { ROLES, asRows, conversations, threadMessages, folderAccount, folderName, inLoc, isSnoozed, keepRow, strays } from './select.js';
 import { applyRules, ruleMatches } from './rules.js';
+import { plain } from './search.js';
 import { fmtWhen, fmtFull } from './lib/dates.js';
 import { toast, confirmDialog } from './lib/ui.js';
 
@@ -146,12 +147,17 @@ export function notJunk(rows) {
 }
 /** Apps: a change to all mail on the device, also what is not loaded. The engine makes it, and Undo takes it back. */
 async function overAll(method, params, label, none) {
+  let done = null;
+  const slow = setTimeout(() => { done = toast('Working on it', { icon: 'refresh-cw', ms: 6e5, hold: true }); }, 300);
   const r = await ask(method, params), ids = new Set((r?.ops || []).filter((o) => o.c === 'messages').map((o) => o.id));
+  clearTimeout(slow); done?.();
   if (!r) return null;
   if (r.ops.length) remember(label(ids.size), r.ops); else if (none) toast(none);
   if (ui.thread && !conversations(state, ui).some((c) => c.id === ui.thread || c.thread === ui.thread) && threadMessages(state, ui.thread, ui.loc).some((m) => ids.has(m.id))) setUI({ thread: null, reading: false });
   return r;
 }
+/** Apps: mark a whole folder as read, also what is not loaded. only: { bucket } or { tab }, for a part of the inbox. */
+export const readAll = (loc, only = null) => overAll('readAll', { account: loc.account, folder: loc.folder, ...(only && { only }) }, (k) => `${n(k, 'One message', 'messages')} marked as read`, 'Everything here is read already');
 /** Outlook's Sweep: tidy everything from one sender. mode: 'all' | 'keep' (latest only) | 'archive' */
 export function sweep(sender, mode) {
   if (backend) return overAll('sweep', { email: low(sender.email), mode }, (k) => `${n(k, 'One message', 'messages')} from ${sender.name || sender.email} ${mode === 'archive' ? 'archived' : 'deleted'}`, `Nothing else from ${sender.name || sender.email} in the inbox`);
@@ -200,7 +206,9 @@ export function toggleCategory(rows, cat) {
 export async function moveBucket(rows, bucket, always = false) {
   const ids = messagesOf(rows), after = leaving(rows), senders = new Set(ids.map((id) => low(msg(id).from.email)).filter((email) => !isMine(email)));
   if (backend && always && senders.size) {
-    if (await overAll('alwaysTo', { emails: [...senders], bucket }, () => `Always moving to ${bucket === 'other' ? 'Other' : 'Focused'}`)) settleGone(rows, after);
+    const ops = [], name = bucket === 'other' ? 'Other' : 'Focused';
+    for (const email of senders) { const r = await ask('alwaysTo', { email, bucket }); if (!r) break; ops.push(...r.ops); } // the engine takes one sender at a time
+    if (ops.length) { remember(`Always moving to ${name}`, ops); settleGone(rows, after); }
     return;
   }
   const all = always ? [...new Set([...ids, ...state.messages.filter((m) => senders.has(low(m.from.email))).map((m) => m.id)])] : ids;
@@ -269,8 +277,12 @@ export function pruneRules(t, gone) {
   return changed;
 }
 export async function deleteFolder(accountId, id) {
-  const find = () => { const gone = [id, ...(byId('accounts', accountId)?.folders || []).filter((f) => f.parent === id).map((f) => f.id)]; return { gone, ids: state.messages.filter((m) => gone.includes(m.folder)).map((m) => m.id) }; };
-  const first = find().ids.length;
+  const find = () => {
+    const all = byId('accounts', accountId)?.folders || [], gone = [id];
+    for (const g of gone) gone.push(...all.filter((f) => f.parent === g && !gone.includes(f.id)).map((f) => f.id)); // all the way down
+    return { gone, ids: state.messages.filter((m) => gone.includes(m.folder)).map((m) => m.id) };
+  };
+  const now = find(), first = Math.max(now.ids.length, now.gone.reduce((sum, g) => sum + (state.counts?.[accountId]?.[g]?.total || 0), 0)); // apps: also mail that is not loaded, which the engine moves
   if (first && !(await confirmDialog({ title: 'Delete this folder?', text: `${n(first, 'One message', 'messages')} in it will move to Deleted.`, ok: 'Delete folder', danger: true }))) return;
   const { gone, ids } = find(), acc = byId('accounts', accountId); // read again: mail may have arrived while the question was open
   if (!acc) return;
@@ -287,8 +299,17 @@ export async function deleteFolder(accountId, id) {
 /** Plain words as paragraphs. */
 export const textHtml = (text) => esc(text).split(/\r?\n/).map((line) => `<p>${line || '<br>'}</p>`).join('');
 export const signatureHtml = (acc) => (acc?.signature ? `<div data-signature>${acc.signature}</div>` : '');
+/** The style sheets of an earlier message, narrowed to it: they must not change how the new words above it look. */
+function narrowed(source, id) {
+  if (!globalThis.CSSStyleSheet || !/<style/i.test(source)) return source;
+  const name = `was-${id.replace(/\W/g, '')}`;
+  const own = (sel) => sel.split(/,(?![^(]*\))/).map((x) => `.${name} ${x.trim().replace(/^(html|:root)\b[^\s>+~]*\s*>?\s*(?=body\b|$)|^(html|:root)\b[^\s>+~]*/, '').replace(/^body\b[^\s>+~]*/, '')}`.trimEnd()).join(',');
+  const walk = (rules) => [...rules].map((r) => (r.selectorText ? `${own(r.selectorText)}{${r.style.cssText}}` : r.media ? `@media ${r.media.mediaText}{${walk(r.cssRules)}}` : '')).join('\n');
+  const sheet = (css) => { try { const s = new CSSStyleSheet(); s.replaceSync(css); return walk(s.cssRules).replace(/</g, '\\3c '); } catch { return ''; } };
+  return `<div class="${name}">${source.replace(/(<style[^>]*>)([\s\S]*?)<\/style\s*>/gi, (_, tag, css) => `${tag}${sheet(css)}</style>`)}</div>`;
+}
 export const quoteHtml = (m, forward = false) => {
-  const text = m.html ?? `<p>${esc(m.preview)}</p>`; // the text may still be on its way
+  const text = m.html == null ? `<p>${esc(m.preview)}</p>` : narrowed(m.html, m.id); // the text may still be on its way
   const who = (p) => esc(p.name ? `${p.name} <${p.email}>` : p.email);
   return forward
     ? `<div data-quote><p>Forwarded message<br>From: ${who(m.from)}<br>Date: ${esc(fmtFull(m.date))}<br>Subject: ${esc(m.subject)}<br>To: ${(m.to || []).map(who).join(', ')}</p>${text}</div>`
@@ -321,7 +342,7 @@ export function replyPeople(m, kind) {
   // Only what this account sent itself is answered to its recipients. Your other addresses are people like any other.
   const self = low(m.from.email) === low(accountOf(m.account).email), to = self ? m.to : [m.replyAddress || m.from];
   const skip = new Set([...to, { email: accountOf(m.account).email }].map((p) => p.email.toLowerCase()));
-  return { to, cc: kind === 'replyAll' ? [...(self ? [] : m.to), ...(m.cc || [])].filter((p) => !skip.has(p.email.toLowerCase())) : [] };
+  return { to, cc: kind === 'replyAll' ? [...(self ? [] : m.to || []), ...(m.cc || [])].filter((p) => !skip.has(low(p.email)) && skip.add(low(p.email))) : [] };
 }
 /** The open reply to this message goes to other people now. What was written stays, and so do people the writer added. */
 function redirect(c, m, kind) {
@@ -341,25 +362,40 @@ export const editDraft = (m) => having(m, openDraft);
 function startReply(m, all) {
   const kind = all ? 'replyAll' : 'reply', open = ui.composers.find((c) => c.mode === 'inline' && c.draft.replyTo === m.id && ['reply', 'replyAll'].includes(c.draft.kind));
   if (open) return redirect(open, m, kind);
-  return openCompose({ account: m.account, ...replyPeople(m, kind), subject: `Re: ${strip(m.subject)}`, thread: m.thread, replyTo: m.id, kind, mode: 'inline', quote: quoteHtml(m) });
+  return openCompose({ account: m.account, ...replyPeople(m, kind), subject: `Re: ${strip(m.subject)}`, thread: m.thread, replyTo: m.id, kind, mode: 'inline', inline: m.inline, quote: quoteHtml(m) });
 }
 function startForward(m) {
-  return openCompose({ account: m.account, subject: `Fwd: ${strip(m.subject)}`, thread: m.thread, replyTo: m.id, kind: 'forward', mode: 'inline', attachments: m.attachments || [], quote: quoteHtml(m, true) });
+  return openCompose({ account: m.account, subject: `Fwd: ${strip(m.subject)}`, thread: m.thread, replyTo: m.id, kind: 'forward', mode: 'inline', attachments: m.attachments || [], inline: m.inline, quote: quoteHtml(m, true) });
 }
 function openDraft(m) {
   const open = ui.composers.find((c) => c.draft.id === m.id);
   if (open) return setUI({ composers: ui.composers.map((c) => (c === open && c.mode !== 'max' ? { ...c, mode: 'open' } : c)) });
-  setUI({ composers: [...ui.composers, { id: uid('c'), mode: 'open', initial: null, draft: { cc: [], bcc: [], attachments: [], kind: 'new', importance: 'normal', ...m } }] });
+  const draft = { cc: [], bcc: [], attachments: [], kind: 'new', importance: 'normal', ...m };
+  setUI({ composers: [...ui.composers, { id: uid('c'), mode: 'open', initial: null, start: draft, draft }] });
 }
+/** Write to somebody a message did not reach: the same text and files, for an address that can be corrected. */
+export const writeAgain = (m, to) => having(m, (x) => openCompose({ account: x.account, to, subject: x.subject, thread: x.thread, replyTo: x.id, kind: 'forward', attachments: x.attachments || [], inline: x.inline, importance: x.importance, html: x.html }));
 export const patchComposer = (id, patch) => setUI({ composers: ui.composers.map((c) => (c.id === id ? { ...c, ...patch } : c)) });
 
-const asMessage = (d, extra) => ({ ...d, from: { name: accountOf(d.account).name, email: accountOf(d.account).email }, thread: d.thread || `t-${d.id}`, date: Date.now(), unread: false, categories: d.categories || [], ...extra });
+// What the writer decides. The rest of a draft (flags, categories, what the server says about it) may be newer in the mailbox than in the editor.
+const WRITTEN = ['account', 'to', 'cc', 'bcc', 'subject', 'html', 'attachments', 'inline', 'importance', 'readReceipt', 'kind', 'replyTo'];
+const named = new Set(); // 'message/file' of the pictures in the text that the engine has tied to their message
+/** Put a message that is being written into the mailbox. */
+function put(d, extra) {
+  const acc = accountOf(d.account), { sendStatus: _, msgid: __, parts: ___, ...rest } = d;
+  const m = { ...Object.fromEntries(WRITTEN.map((k) => [k, d[k]])), id: d.id, from: { name: acc.name, email: acc.email }, thread: d.thread || `t-${d.id}`, date: Date.now(), unread: false, ...extra,
+    ...(backend && { text: undefined, size: undefined, preview: plain(d.html.replace(/<div data-(quote|signature)[\s\S]*$/, '')).slice(0, 200) }) }; // the engine makes the plain text itself
+  // The engine keeps a file for the message that has it among its attachments, so a picture in the text is named there for a moment.
+  const fresh = backend ? (d.inline || []).filter((f) => !named.has(`${d.id}/${f.id}`)) : [];
+  fresh.forEach((f) => named.add(`${d.id}/${f.id}`));
+  transact(null, (t) => [...(fresh.length ? [{ ...m, attachments: [...(d.attachments || []), ...fresh] }] : []), m].forEach((x) => (msg(m.id) ? t.set('messages', m.id, x) : t.add('messages', { ...rest, categories: d.categories || [], ...x }))));
+  return m;
+}
 /** Autosave. Silent and not undoable. */
 export function saveDraft(composerId, draft) {
   if (draft.html == null) return; // its text never got here: saving it would empty the message
   patchComposer(composerId, { draft });
-  const m = asMessage(draft, { folder: 'drafts' });
-  transact(null, (t) => (msg(m.id) ? t.set('messages', m.id, m) : t.add('messages', m)));
+  put(draft, { folder: 'drafts' });
 }
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 /** Has nobody changed anything yet? A reply starts with people, a subject and files, so it is compared with how it started. */
@@ -374,9 +410,13 @@ export function closeCompose(id, { discard = false } = {}) {
   const saved = msg(c.draft.id);
   if (discard || (untouched(c) && (c.mode !== 'inline' || !saved))) {
     if (saved) transact(discard ? 'Draft discarded' : null, (t) => t.remove('messages', c.draft.id));
-  } else if (c.initial === null && saved && ['to', 'cc', 'bcc', 'subject', 'html', 'attachments', 'importance', 'account'].every((k) => JSON.stringify(saved[k]) === JSON.stringify(c.draft[k]))) {
-    // A draft that was opened and left as it was.
-  } else { saveDraft(id, c.draft); toast(isSaved() ? 'Saved to Drafts' : 'This draft is not saved yet'); }
+  } else if (c.initial === null && WRITTEN.every((k) => same((saved || c.start)?.[k] ?? null, c.draft[k] ?? null))) {
+    // A draft that was opened and left as it was. It may be gone by now, sent or deleted on another device.
+  } else {
+    saveDraft(id, c.draft);
+    const say = () => toast(isSaved() ? 'Saved to Drafts' : 'This draft is not saved yet');
+    if (backend) delivered().then(say); else say();
+  }
   setUI({ composers: ui.composers.filter((x) => x.id !== id) });
 }
 /** Send, or schedule when `at` is given. Sending waits for the undo delay chosen in settings. */
@@ -384,19 +424,32 @@ export function sendCompose(id, { at } = {}) {
   const c = ui.composers.find((x) => x.id === id);
   if (!c) return;
   const wait = at ? 0 : state.settings.undoSend * 1000, sendAt = at || Date.now() + wait;
-  const out = asMessage(c.draft, { folder: at ? 'scheduled' : 'outbox', sendAt, date: at || Date.now() });
-  transact(null, (t) => (msg(out.id) ? t.set('messages', out.id, out) : t.add('messages', out)));
+  const out = put(c.draft, { folder: at ? 'scheduled' : 'outbox', sendAt, date: at || Date.now() });
   setUI({ composers: ui.composers.filter((x) => x.id !== id) });
-  const back = () => { const m = msg(out.id); if (!m || m.folder === 'sent') return toast('Too late, it has already gone'); transact(null, (t) => t.set('messages', m.id, { folder: 'drafts', sendAt: null })); editDraft(msg(m.id)); };
+  const back = () => takeBack(out), later = !at && isOffline(out.account);
   if (at) toast(`Will be sent ${fmtWhen(at)}`, { action: 'Undo', onAction: back, icon: 'calendar-clock' });
+  else if (later) toast(OFFLINE, { action: 'Undo', onAction: back, icon: 'send', ms: Math.max(wait, 8000), hold: true });
   else if (wait) { toast('Sending', { action: 'Undo', onAction: back, icon: 'send', ms: wait, hold: true }); setTimeout(tick, wait + 30); }
   else tick();
 }
-export function cancelScheduled(m) {
-  transact('Moved back to Drafts', (t) => t.set('messages', m.id, { folder: 'drafts', sendAt: null }));
-  editDraft(msg(m.id));
+const OFFLINE = 'You are offline. The message goes out by itself when you are online again.';
+const isOffline = (account) => !!backend && (!navigator.onLine || ui.status[account]?.state === 'offline');
+/** Stop a message that has not gone out, and open it again. */
+export async function takeBack({ id }, label = null) {
+  const m = msg(id);
+  if (!m || m.folder === 'sent') return toast('Too late, it has already gone');
+  transact(label, (t) => t.set('messages', id, { folder: 'drafts', sendAt: null }));
+  if (backend) { await delivered(); if (msg(id)?.folder !== 'drafts') return; } // it was going out at that moment: the engine says so and puts it back
+  return editDraft(msg(id));
 }
-export function sendNow(m) { if (backend && !navigator.onLine) toast('You are offline. It goes out when you are back online.', { icon: 'send' }); transact(null, (t) => t.set('messages', m.id, { folder: 'outbox', sendAt: Date.now() })); tick(); }
+export const cancelScheduled = (m) => takeBack(m, 'Moved back to Drafts');
+export function sendNow(m) { if (isOffline(m.account)) toast(OFFLINE, { icon: 'send' }); transact(null, (t) => t.set('messages', m.id, { folder: 'outbox', sendAt: Date.now() })); tick(); }
+/** Apps: the person's answer about a message that did not go out, or perhaps did. answer: 'sent' | 'again' | 'edit' */
+export async function settleSend(m, answer) {
+  if (answer === 'again' && isOffline(m.account)) toast(OFFLINE, { icon: 'send' });
+  if (!(await ask('resolveSend', { id: m.id, answer }))) return;
+  if (answer === 'edit' && msg(m.id)?.folder === 'drafts') editDraft(msg(m.id));
+}
 
 // --- time and arriving mail ---------------------------------------------------------------------
 /** Called every few seconds by main.js: sends what is due and wakes snoozed mail. */
@@ -468,6 +521,6 @@ export function sync({ quiet = false } = {}) {
     if (!next) { if (!quiet) toast('All mailboxes are up to date', { icon: 'check', ms: 3000 }); return; }
     state.arrived = [...(state.arrived || []), next.key];
     const { key, ...mail } = next, m = receive({ ...mail, thread: mail.thread || `t-${key}` });
-    if (state.settings.notifications && m.folder !== 'junk') toast(`${m.from.name}: ${m.subject}`, { action: 'Open', onAction: () => revealMessage(m.id), icon: 'mail', ms: 8000 });
+    if (state.settings.notifications && byId('accounts', m.account)?.notifications !== false && m.folder !== 'junk') toast(`${m.from.name}: ${m.subject}`, { action: 'Open', onAction: () => revealMessage(m.id), icon: 'mail', ms: 8000 });
   }, 900);
 }

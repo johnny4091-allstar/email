@@ -17,9 +17,9 @@ export function Btn({ icon, kind = 'line', small, children, cls, type = 'button'
   return html`<button type=${type} class=${cx('btn', kind, small && 'small', cls)} ...${rest}>${icon && html`<${Icon} n=${icon} size=${small ? 16 : 18} />`}${children && html`<span>${children}</span>`}</button>`;
 }
 
-/** Icon-only button. `label` is required: it is the accessible name and the tooltip. `on` makes it a toggle. */
+/** Icon-only button. `label` is required: it is the accessible name and the tooltip. `on` makes it a toggle. The arrow to the left is what Back on the phone presses. */
 export function IconBtn({ n, label, kbd, on, size = 18, fill, cls, ...rest }) {
-  return html`<button type="button" class=${cx('ib', on && 'on', cls)} aria-label=${label} aria-pressed=${on === undefined ? undefined : String(!!on)} title=${kbd ? `${label} (${kbd})` : label} ...${rest}><${Icon} n=${n} size=${size} fill=${fill} /></button>`;
+  return html`<button type="button" class=${cx('ib', on && 'on', cls)} data-back=${n === 'arrow-left' ? '' : undefined} aria-label=${label} aria-pressed=${on === undefined ? undefined : String(!!on)} title=${kbd ? `${label} (${kbd})` : label} ...${rest}><${Icon} n=${n} size=${size} fill=${fill} /></button>`;
 }
 
 const HUES = ['#b3402f', '#a15c07', '#4d7c0f', '#0f766e', '#0369a1', '#4051b5', '#7c3aad', '#b02a6b', '#6b5b4d', '#3f6212'];
@@ -112,6 +112,8 @@ export function Side({ label, children, cls }) {
 // --- layers: menus, popovers, dialogs, toasts -----------------------------------------------------
 let layers = [], toasts = [], seq = 0;
 const heard = new Set();
+/** Hear when a menu, dialog or notice opens or closes. */
+export const onLayers = (f) => { heard.add(f); return () => heard.delete(f); };
 const bump = () => heard.forEach((f) => f());
 /** What Tab stops at inside an element. */
 const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[contenteditable="true"],[tabindex="0"]';
@@ -146,6 +148,17 @@ export const openPopover = (anchor, render, opts = {}) => push({ kind: 'pop', re
 export const openDialog = (render, opts = {}) => push({ kind: 'dialog', render, ...opts });
 export const closeAll = () => { [...layers].reverse().forEach((l) => closeLayer(l.id)); };
 export const layersOpen = () => layers.length > 0;
+const inSight = (el) => el.offsetParent !== null || el.getClientRects().length > 0;
+/** The button that goes back one step inside an element, if it shows one: the last, because the innermost comes last. */
+export const backButton = (el) => [...(el?.querySelectorAll('[data-back]:not([disabled])') || [])].filter(inSight).at(-1);
+/** Back, or Ctrl+W: one step back inside the topmost menu or dialog, else it closes. False when none is open. */
+export function layerBack({ whole = false } = {}) {
+  const top = layers.at(-1);
+  if (!top) return false;
+  const step = !whole && backButton(top.el);
+  if (step) step.click(); else closeLayer(top.id);
+  return true;
+}
 
 export const DialogHead = ({ title, onClose, children }) => html`<header class="dhead"><h2>${title}</h2>${children}<${IconBtn} n="x" label="Close" onClick=${() => onClose()} /></header>`;
 
@@ -162,19 +175,24 @@ export const promptDialog = ({ title, label, value = '', ok = 'Save', placeholde
   <footer class="dfoot"><${Btn} onClick=${() => close(null)}>Cancel<//><${Btn} kind="solid" type="submit">${ok}<//></footer></form>`;
 }, { label: title, width: 420, onClose: (v) => res(typeof v === 'string' ? v : null) }));
 
+/** How long a notice stays: a problem at least as long as it takes to read it calmly. */
+export const toastTime = (text, { icon, ms = 6000 } = {}) => (icon === 'triangle-alert' ? Math.max(ms, 5000 + String(text).length * 70) : ms);
 /**
  * toast('Archived', { action: 'Undo', onAction, icon, ms }); returns a function that closes it. `more` is a second action: { label, onClick }.
- * With `hold` it stays for its whole time, however many others follow.
+ * With `hold` it stays for its whole time, however many others follow. A problem (icon 'triangle-alert') has a button to close it.
  */
-export function toast(text, { action, onAction, more, icon, ms = 6000, hold = false } = {}) {
-  const id = ++seq;
+export function toast(text, { action, onAction, more, icon, ms, hold = false } = {}) {
+  const id = ++seq, bad = icon === 'triangle-alert';
+  if (bad && toasts.some((t) => t.bad && t.text === text)) toasts = toasts.filter((t) => t.text !== text); // the same trouble again: said once
   const gone = () => { toasts = toasts.filter((t) => t.id !== id); bump(); setTimeout(refocus); };
   // One at a time where they would cover what you are doing.
   const keep = layers.some((l) => l.kind === 'dialog') || matchMedia(PHONE).matches ? 0 : 2;
   const room = new Set([...toasts.filter((t) => t.hold), ...(keep ? toasts.filter((t) => !t.hold).slice(-keep) : [])]);
-  toasts = [...toasts.filter((t) => room.has(t)), { id, text, action, icon, hold, act: () => { gone(); onAction?.(); }, more: more && { label: more.label, act: () => { gone(); more.onClick(); } } }];
+  toasts = [...toasts.filter((t) => room.has(t)), { id, text, action, icon, hold, bad, shut: gone, act: () => { gone(); onAction?.(); }, more: more && { label: more.label, act: () => { gone(); more.onClick(); } } }];
   bump();
-  setTimeout(gone, ms);
+  // It does not go while the pointer or the keyboard is on it.
+  const end = () => { if (globalThis.document?.querySelector(`.toast[data-id="${id}"]:is(:hover, :focus-within)`)) setTimeout(end, 1500); else gone(); };
+  setTimeout(end, toastTime(text, { icon, ms })).unref?.(); // Node, in the tests, does not wait for it
   return gone;
 }
 
@@ -185,9 +203,10 @@ function Layer({ l }) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (l.kind === 'dialog') return;
-    const w = el.offsetWidth, h = el.offsetHeight, gap = 4, r = l.rect;
+    const w = el.offsetWidth, h = el.offsetHeight, gap = 4, r = l.rect, page = getComputedStyle(document.documentElement), taken = (v) => parseFloat(page.getPropertyValue(v)) || 0;
+    const top = 8 + taken('--over'), foot = innerHeight - 8 - taken('--inset-bottom');
     let x = l.alignEnd ? r.right - w : r.left, y = r.bottom + gap;
-    if (y + h > innerHeight - 8) y = r.top - gap - h >= 8 ? r.top - gap - h : Math.max(8, innerHeight - h - 8);
+    if (y + h > foot) y = r.top - gap - h >= top ? r.top - gap - h : Math.max(top, foot - h);
     el.style.left = `${Math.max(8, Math.min(x, innerWidth - w - 8))}px`;
     el.style.top = `${y}px`;
   }, [l, trail]);
@@ -232,7 +251,7 @@ function Layer({ l }) {
     e.stopPropagation(); // app shortcuts stay off while a layer is open
   };
   const body = l.kind !== 'menu' ? l.render(close) : html`
-    ${trail.length > 0 && html`<button type="button" class="mi back" role="menuitem" onClick=${() => setTrail(trail.slice(0, -1))}><${Icon} n="chevron-left" size=${16} /><span>${trail.at(-1).label}</span></button><hr />`}
+    ${trail.length > 0 && html`<button type="button" class="mi back" role="menuitem" data-back="" onClick=${() => setTrail(trail.slice(0, -1))}><${Icon} n="chevron-left" size=${16} /><span>${trail.at(-1).label}</span></button><hr />`}
     ${items.filter(Boolean).map((it, i) => it === '-' ? html`<hr key=${`s${i}`} />` : it.heading ? html`<div class="mh" key=${`h${i}`}>${it.heading}</div>` : html`
       <button type="button" key=${it.id || it.label} class=${cx('mi', it.danger && 'danger')} role=${it.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked=${it.checked === undefined ? undefined : String(!!it.checked)} disabled=${it.disabled} data-sub=${it.items ? 1 : undefined}
         onClick=${(e) => { if (it.items) { setTrail([...trail, it]); return; } if (!it.keep) close(); it.onClick?.(e); }}>
@@ -255,7 +274,7 @@ export function Layers() {
   // Dialog content reads the store, so redraw it when the store changes.
   useApp();
   return html`${layers.map((l) => html`<${Layer} key=${l.id} l=${l} />`)}
-    <div class="toasts" role="status" aria-live="polite">${toasts.map((t) => html`<div class="toast" key=${t.id}>${t.icon && html`<${Icon} n=${t.icon} />`}<span>${t.text}</span>${t.more && html`<button type="button" onClick=${t.more.act}>${t.more.label}</button>`}${t.action && html`<button type="button" onClick=${t.act}>${t.action}</button>`}</div>`)}</div>`;
+    <div class="toasts" role="status" aria-live="polite">${toasts.map((t) => html`<div class="toast" key=${t.id} data-id=${t.id} role=${t.bad ? 'alert' : undefined}>${t.icon && html`<${Icon} n=${t.icon} />`}<span>${t.text}</span>${t.more && html`<button type="button" onClick=${t.more.act}>${t.more.label}</button>`}${t.action && html`<button type="button" onClick=${t.act}>${t.action}</button>`}${t.bad && html`<button type="button" class="shut" aria-label="Close" title="Close" onClick=${t.shut}><${Icon} n="x" size=${16} /></button>`}</div>`)}</div>`;
 }
 export const fmtSize = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${Math.round(b / 1024)} KB` : `${b} B`);
 export const fileIcon = (name = '', type = '') => /image\//.test(type) || /\.(png|jpe?g|gif|webp|svg)$/i.test(name) ? 'file-image' : /\.(xlsx?|csv|ods)$/i.test(name) ? 'file-spreadsheet' : /\.(zip|rar|7z)$/i.test(name) ? 'file-archive' : /\.(pptx?|key)$/i.test(name) ? 'presentation' : /\.ics$/i.test(name) ? 'calendar' : 'file-text';

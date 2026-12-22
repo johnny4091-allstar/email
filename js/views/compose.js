@@ -2,7 +2,9 @@
 import { useReducer } from '../../vendor/preact-htm.js';
 import { html, cx, useState, useEffect, useLayoutEffect, useRef, useMemo, useMedia, PHONE, Icon, IconBtn, Btn, Avatar, ProviderMark, Field, DialogHead, openMenu, openPopover, openDialog, confirmDialog, promptDialog, toast, fmtSize, fileIcon } from '../lib/ui.js';
 import { state, ui, setUI, useApp, transact, uid, byId, accountOf, isSaved } from '../store.js';
-import { patchComposer, saveDraft, closeCompose, sendCompose, signatureHtml, quoteHtml, replyPeople, untouched } from '../actions.js';
+import { backend, platform } from '../backend.js';
+import { ask, delivered, hurry, reasonOf } from '../live.js';
+import { patchComposer, saveDraft, closeCompose, sendCompose, sendNow, takeBack, settleSend, writeAgain, editDraft, signatureHtml, quoteHtml, replyPeople, untouched } from '../actions.js';
 import { knownPeople } from '../select.js';
 import { cleanHtml, holdRemote } from '../lib/mailbody.js';
 import { pictureUrl } from '../data/pictures.js';
@@ -15,31 +17,41 @@ const INKS = [['red', 'Red', '#c8202f'], ['orange', 'Orange', '#b45309'], ['gree
 const SIZES = [['2', 'Small'], ['3', 'Normal'], ['4', 'Large'], ['5', 'Very large']];
 const KINDS = { reply: ['Reply', 'reply'], replyAll: ['Reply all', 'reply-all'], forward: ['Forward', 'forward'] };
 const SHOWS = /^image\/(png|jpeg|gif|webp|avif|bmp|svg\+xml)$/; // pictures every browser can draw
-const MENTIONS_FILE = /\b(attached|attachments?|enclosed)\b/i;
-const valid = (email) => /^[^\s@<>(),;:"]+@[^\s@.,;]+(\.[^\s@.,;]+)+$/.test(email);
+const MAILS = /^image\/(png|jpeg|gif)$/; // pictures every mail program can show
+const MENTIONS_FILE = /(?<!\p{L})(attached|attachments?|enclosed|angehängt\p{L}*|anhang|anhänge|beigefügt\p{L}*|anbei|ci-jointe?s?|pièces? jointes?|adjunt[oa]s?|allegat[oi]|em anexo|bijlagen?|bijgevoegd)(?!\p{L})/iu;
+const valid = (email) => /^[^\s@<>(),;:"[\]\\]+@[^\s@.,;:<>()[\]\\]+(\.[^\s@.,;:<>()[\]\\]+)+$/.test(email);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 // --- the draft being edited ---------------------------------------------------------------------
 // Every edit is written into ui.composers at once, so closing or sending never misses the last
 // letters. The rest of the app only redraws when the draft is saved, after a short pause.
 const waiting = new Map(), editors = new Set();
+const going = new Map(); // composers whose latest words are on their way to the engine
+const redrawAll = () => editors.forEach((redraw) => redraw());
 const find = (id) => ui.composers.find((c) => c.id === id);
 function put(id, patch, own) {
   if (!find(id)) return;
   ui.composers = ui.composers.map((c) => (c.id === id ? { ...c, ...own, draft: { ...c.draft, ...patch } } : c));
   clearTimeout(waiting.get(id));
   waiting.set(id, setTimeout(save, 800, id));
-  editors.forEach((redraw) => redraw());
+  redrawAll();
 }
 function save(id) {
   clearTimeout(waiting.get(id));
   waiting.delete(id);
   const c = find(id);
   if (!c) return;
-  if (untouched(c) && !byId('messages', c.draft.id)) editors.forEach((redraw) => redraw()); else saveDraft(id, c.draft);
+  if (untouched(c) && !byId('messages', c.draft.id)) return redrawAll();
+  const turn = {};
+  if (backend) going.set(id, turn);
+  saveDraft(id, c.draft);
+  if (backend) delivered().then(() => { if (going.get(id) === turn) { going.delete(id); redrawAll(); } });
 }
-// Runs before the store writes itself out when the page closes.
-addEventListener('pagehide', () => [...waiting.keys()].forEach(save), true);
+// No word may be lost when the page closes, or goes out of sight and is stopped there. Runs before the store writes itself out.
+const typing = new Set(); // recipient fields: an address that is still being typed
+const keepAll = () => { [...waiting.keys()].forEach(save); if (backend) hurry(); };
+addEventListener('pagehide', () => { typing.forEach((commit) => commit()); keepAll(); }, true);
+globalThis.document?.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') keepAll(); });
 function useComposer(id) {
   useApp();
   const [, redraw] = useReducer((n) => n + 1, 0);
@@ -50,9 +62,9 @@ function useComposer(id) {
 // --- message HTML in and out of the editor ------------------------------------------------------
 const parse = (source) => { const t = document.createElement('template'); t.innerHTML = source; return t; };
 const TAG_FOR = [['b', (s) => s.fontWeight === 'bold' || +s.fontWeight >= 600], ['i', (s) => s.fontStyle === 'italic'], ['u', (s) => /underline/.test(s.textDecoration)], ['s', (s) => /line-through/.test(s.textDecoration)]];
-/** Clean HTML for the editor: the app's own colours, highlights the browser can toggle, nothing fetched. Returns a template. */
-function toEditor(source, { pasted = false } = {}) {
-  const t = parse(cleanHtml(source)), box = t.content;
+/** Clean HTML for the editor: the app's own colours, highlights the browser can toggle, nothing fetched. `own`: pictures of this message, by Content-ID. Returns a template. */
+function toEditor(source, { pasted = false, own } = {}) {
+  const t = parse(cleanHtml(source)), box = t.content, mine = new Map([...box.querySelectorAll('img[data-held^="cid:"]')].map((x) => [x, x.dataset.held]));
   for (const el of [...box.querySelectorAll('[style]')]) {
     const s = el.style, weight = s.fontWeight;
     if (/^(SPAN|P|DIV|LI|FONT|TD)$/.test(el.nodeName)) for (const [tag, on] of TAG_FOR) if (on(s) && !el.closest(tag)) { const w = document.createElement(tag); w.append(...el.childNodes); el.append(w); }
@@ -63,7 +75,9 @@ function toEditor(source, { pasted = false } = {}) {
     if (name === 'face' || (name === 'color' && !el.dataset.ink) || (pasted && !/^(href|src|alt|title|colspan|rowspan)$/.test(name))) el.removeAttribute(name);
   }
   for (const img of box.querySelectorAll('img')) {
-    const src = img.getAttribute('src') || '';
+    const src = img.getAttribute('src') || '', held = mine.get(img), shown = own?.get(held?.slice(4));
+    if (pasted && shown) { img.dataset.held = held; img.src = shown; continue; } // moved within the text
+    if (pasted && backend && /^(https?:|data:image)/i.test(src)) { img.dataset.wait = src; img.removeAttribute('src'); continue; } // see adopt()
     if (/^(data|blob):/i.test(src)) continue;
     if (pasted) { img.remove(); continue; }
     img.dataset.held = src;
@@ -78,18 +92,21 @@ function toEditor(source, { pasted = false } = {}) {
 /** The editor's content as message HTML. */
 function toMessage(el) {
   const raw = el.innerHTML;
-  if (!/data-held|background-color|<p[^>]*><([uo]l|blockquote)/.test(raw)) return raw;
+  if (!/data-(held|wait)| style=|<p[^>]*><([uo]l|blockquote)/.test(raw)) return raw;
   const t = parse(raw);
-  for (const img of t.content.querySelectorAll('[data-held]')) { if (img.dataset.held) img.setAttribute('src', img.dataset.held); img.removeAttribute('data-held'); }
+  for (const img of t.content.querySelectorAll('[data-wait]:not([data-held])')) img.remove(); // not here yet
+  for (const img of t.content.querySelectorAll('[data-held]')) { if (img.dataset.held) img.setAttribute('src', img.dataset.held); else img.removeAttribute('src'); for (const k of ['data-held', 'data-wait', 'data-lost']) img.removeAttribute(k); }
   // The browser writes a highlight as a style, on a span of its own or on an element already there.
   for (const s of t.content.querySelectorAll('[style*="background-color"]')) if (s.style.backgroundColor === HIGHLIGHT_RGB) { const m = document.createElement('mark'); m.append(...s.childNodes); if (s.nodeName === 'SPAN') s.replaceWith(m); else { s.append(m); s.removeAttribute('style'); } }
+  // Any other style was written by the browser when lines were joined: colours of the app, which must not get into the mail.
+  for (const s of t.content.querySelectorAll('[style]')) s.removeAttribute('style');
   // The browser puts lists inside a paragraph, which leaves empty paragraphs around them when read back.
   for (const p of t.content.querySelectorAll('p:empty')) p.remove();
   return t.innerHTML;
 }
 /** Separate the earlier message at the end from the new text: [text, quote]. */
 function splitQuote(source) {
-  const i = source.indexOf('<div data-quote');
+  const i = source.search(/<(div|blockquote)\b[^>]*\sdata-quote[\s>=]/); // other mail programs name it in a class, and the engine marks it
   if (i < 0) return [source, ''];
   const nodes = [...parse(source.slice(i)).content.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim());
   return nodes.length === 1 ? [source.slice(0, i), source.slice(i)] : [source, ''];
@@ -155,10 +172,18 @@ const groups = () => {
   for (const c of state.contacts) if (c.email) for (const g of c.groups || []) out.set(g, [...(out.get(g) || []), { name: c.name, email: c.email }]);
   return [...out].map(([group, members]) => ({ group, members }));
 };
-/** Best matches for what is being typed: groups and people, names before addresses. */
-function suggest(text, taken) {
+const fold = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** Does somebody the engine found for an earlier letter still fit? The same rule as the engine's own. */
+function fits(p, text) {
+  const words = fold(`${p.name} ${p.email.replace(/[@._+-]/g, ' ')}`).split(/[\s,"'()]+/), email = fold(p.email);
+  return fold(text).split(/[\s,]+/).filter(Boolean).every((w) => email.startsWith(w) || words.some((x) => x.startsWith(w)) || (w.length > 2 && email.includes(w)));
+}
+const names = new Map(); // what the engine calls people, by address
+/** Best matches for what is being typed: groups and people, names before addresses. `known`: people from the engine, the likeliest first. */
+export function suggest(text, taken, known = null) {
   const w = text.trim().toLowerCase();
   if (!w) return [];
+  if (known) return [...groups().filter((g) => fold(g.group).split(/[\s-]+/).some((x) => x.startsWith(fold(w))) || fold(g.group).startsWith(fold(w))), ...[...known, ...state.accounts].filter((p, i, all) => all.findIndex((x) => x.email.toLowerCase() === p.email.toLowerCase()) === i && !taken.has(p.email.toLowerCase()) && fits(p, w)).map((p) => ({ person: { name: p.name || '', email: p.email } }))].slice(0, 6);
   const rank = (name, email = '') => (name.startsWith(w) ? 0 : name.split(/[\s-]+/).some((x) => x.startsWith(w)) ? 1 : email.startsWith(w) ? 2 : name.includes(w) || email.includes(w) ? 3 : 9);
   const found = [
     ...groups().map((g) => ({ ...g, rank: rank(g.group.toLowerCase()) })).filter((g) => g.rank < 2),
@@ -170,7 +195,7 @@ function suggest(text, taken) {
 function resolve(text) {
   const raw = text.trim().replace(/^mailto:/i, ''), angled = raw.match(/^"?([^"<]*)"?\s*<([^<>]+)>$/), email = (angled ? angled[2] : raw).trim();
   if (!raw) return [];
-  if (valid(email)) return [{ name: angled?.[1].trim() || people().byEmail.get(email.toLowerCase())?.name || '', email }];
+  if (valid(email)) return [{ name: angled?.[1].trim() || people().byEmail.get(email.toLowerCase())?.name || names.get(email.toLowerCase()) || (backend && state.accounts.find((a) => a.email.toLowerCase() === email.toLowerCase())?.name) || '', email }];
   const low = raw.toLowerCase(), group = groups().find((g) => g.group.toLowerCase() === low), person = people().byName.get(low);
   return group ? group.members : [person ? { name: person.name, email: person.email } : { name: '', email: raw }];
 }
@@ -194,12 +219,22 @@ export function addressesIn(text) {
   return out.flatMap(resolve);
 }
 
-function Recipients({ id, field, label, draft, api, error, onEdit, autofocus, children }) {
+function Recipients({ id, field, label, draft, api, error, refused, onEdit, autofocus, children }) {
   const row = useRef(), input = useRef(), [text, setText] = useState(''), [active, setActive] = useState(0), [open, setOpen] = useState(false);
   const typed = useRef(''), list = draft[field] || [], listId = `${id}-${field}-list`;
-  const type = (v) => { typed.current = v; setText(v); setActive(0); setOpen(!!v.trim()); };
+  // In the apps the engine knows everybody the person has written with. Until it answers, those it found for the letters before stay.
+  const [found, setFound] = useState(backend ? [] : null), asking = useRef(null);
+  const look = (query) => {
+    const mine = asking.current = query ? backend.call('people', { query, limit: 20 }).catch(() => null).then((list) => {
+      if (asking.current !== mine) return;
+      asking.current = null;
+      if (list) { list.forEach((p) => names.set(p.email.toLowerCase(), p.name || '')); setFound(list); }
+      return list;
+    }) : null;
+  };
+  const type = (v) => { typed.current = v; setText(v); setActive(0); setOpen(!!v.trim()); if (backend) look(v.trim()); };
   const taken = useMemo(() => new Set(FIELDS.flatMap((f) => draft[f] || []).map((p) => p.email.toLowerCase())), [draft.to, draft.cc, draft.bcc]);
-  const options = useMemo(() => suggest(text, taken), [text, taken, state.contacts, state.messages]);
+  const options = useMemo(() => suggest(text, taken, found), [text, taken, found, state.contacts, !backend && state.messages]);
   // A complete address is taken as typed, unless it is somebody in the list.
   const pick = valid(text.trim()) && options[active]?.person?.email.toLowerCase() !== text.trim().toLowerCase() ? -1 : Math.min(active, options.length - 1);
   const showing = open && options.length > 0;
@@ -213,7 +248,7 @@ function Recipients({ id, field, label, draft, api, error, onEdit, autofocus, ch
   const commit = () => { if (typed.current.trim()) add(resolve(typed.current)); };
   const drop = (i) => { onEdit({ [field]: list.filter((_, j) => j !== i) }); input.current.focus(); };
   api.current[field] = { commit, focus: () => input.current?.focus() };
-  useEffect(() => { if (autofocus) input.current.focus(); return () => { delete api.current[field]; }; }, []);
+  useEffect(() => { if (autofocus) input.current.focus(); const last = () => api.current[field]?.commit(); typing.add(last); return () => { typing.delete(last); delete api.current[field]; }; }, []);
   const chips = () => [...row.current.querySelectorAll('.cz-who')];
 
   const onInput = (e) => {
@@ -235,7 +270,12 @@ function Recipients({ id, field, label, draft, api, error, onEdit, autofocus, ch
     if (e.isComposing) return;
     if (showing && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setActive((pick + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length); }
     else if (showing && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); }
-    else if ((e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) && !e.ctrlKey && !e.metaKey && text.trim()) { e.preventDefault(); showing && pick >= 0 ? take(options[pick]) : commit(); }
+    else if ((e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) && !e.ctrlKey && !e.metaKey && typed.current.trim()) {
+      e.preventDefault();
+      const words = typed.current;
+      if (asking.current && !active && !valid(words.trim())) asking.current.then((list) => { if (typed.current !== words) return; const [first] = suggest(words, taken, list || found); first ? take(first) : commit(); }); // faster than the engine
+      else showing && pick >= 0 ? take(options[pick]) : commit();
+    }
     else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) e.preventDefault();
     else if (!text && e.key === 'Backspace' && list.length) { e.preventDefault(); onEdit({ [field]: list.slice(0, -1) }); }
     else if (!text && e.key === 'ArrowLeft' && list.length) { e.preventDefault(); chips().at(-1).focus(); }
@@ -258,7 +298,7 @@ function Recipients({ id, field, label, draft, api, error, onEdit, autofocus, ch
   return html`<div class="cz-row cz-people" ref=${row} onClick=${(e) => { if (e.target.matches('.cz-row, .cz-chips')) input.current.focus(); }}>
       <label class="cz-label" for=${`${id}-${field}`}>${label}</label>
       <div class="cz-chips">
-        ${list.map((p, i) => html`<span key=${p.email} class=${cx('cz-chip', !valid(p.email) && 'bad')}>
+        ${list.map((p, i) => html`<span key=${p.email} class=${cx('cz-chip', (!valid(p.email) || refused?.has(p.email.toLowerCase())) && 'bad')}>
           <button type="button" class="cz-who" tabindex="-1" title=${valid(p.email) ? p.email : `${p.email} is not a complete address`} onKeyDown=${(e) => chipKeys(e, i)} onClick=${(e) => (valid(p.email) ? chipMenu(e, p, i) : edit(i))}>${valid(p.email) ? html`<${Avatar} person=${p} size=${20} />` : html`<${Icon} n="triangle-alert" size=${15} />`}<span class="clip">${p.name || p.email}</span></button>
           <button type="button" class="cz-x" tabindex="-1" aria-label=${`Remove ${p.name || p.email}`} onClick=${() => drop(i)}><${Icon} n="x" size=${14} /></button></span>`)}
         <input ref=${input} id=${`${id}-${field}`} type="text" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck=${false} role="combobox" aria-autocomplete="list" aria-expanded=${String(showing)} aria-controls=${listId} aria-activedescendant=${showing && pick >= 0 ? `${listId}-${pick}` : undefined} aria-invalid=${error ? 'true' : undefined} aria-describedby=${error ? `${id}-${field}-error` : undefined}
@@ -289,6 +329,7 @@ function LaterDialog({ close, onPick }) {
       <div class="cz-when"><${Field} label="Date" for="cz-date"><input id="cz-date" type="date" data-autofocus required min=${toDateInput(Date.now())} value=${date} onInput=${(e) => { setDate(e.target.value); setBad(false); }} /><//>
       <${Field} label="Time" for="cz-time"><input id="cz-time" type="time" required value=${time} onInput=${(e) => { setTime(e.target.value); setBad(false); }} /><//></div>
       ${bad && html`<p class="cz-error" role="alert"><${Icon} n="triangle-alert" size=${15} /><span>That time has already passed. Choose a later one.</span></p>`}
+      ${platform === 'windows' && html`<p class="cz-note">This computer sends it. If it is switched off or offline at that time, the message goes out as soon as Aerogram runs again.</p>`}
     </div><footer class="dfoot"><${Btn} onClick=${() => close()}>Cancel<//><${Btn} kind="solid" icon="calendar-clock" type="submit">Schedule<//></footer></form>`;
 }
 /** "example.com" becomes a web address, "a@b.example" a mail link. Returns null for anything else. */
@@ -300,7 +341,7 @@ function linkFrom(text) {
 }
 function LinkForm({ text: text0, href: href0, onSave, onRemove }) {
   const [text, setText] = useState(text0), [href, setHref] = useState(href0), [bad, setBad] = useState(false);
-  const submit = (e) => { e.preventDefault(); const url = linkFrom(href); if (url) onSave(url, text.trim() || href.trim()); else setBad(true); };
+  const submit = (e) => { e.preventDefault(); const url = linkFrom(href.trim() || text); if (url) onSave(url, text.trim() || href.trim()); else setBad(true); };
   return html`<form class="cz-link" onSubmit=${submit}>
     <${Field} label="Text" for="cz-link-text"><input id="cz-link-text" type="text" autocomplete="off" value=${text} data-autofocus=${text0 ? undefined : true} onInput=${(e) => setText(e.target.value)} /><//>
     <${Field} label="Address" for="cz-link-href"><input id="cz-link-href" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck=${false} placeholder="example.com" value=${href} data-autofocus=${text0 ? true : undefined} aria-invalid=${bad ? 'true' : undefined} onInput=${(e) => { setHref(e.target.value); setBad(false); }} /><//>
@@ -310,21 +351,79 @@ function LinkForm({ text: text0, href: href0, onSave, onRemove }) {
 
 // --- pictures and files -------------------------------------------------------------------------
 const readUrl = (file) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => res(null); r.readAsDataURL(file); });
-/** A picture small enough to keep in the message, scaled down when needed. Null when it cannot be shown. */
+/** A picture small enough to keep in the message, scaled down when needed: an address with its content, in the apps a Blob. Null when it cannot be shown. */
 async function pictureFor(file) {
-  const src = await readUrl(file), img = new Image();
+  const src = backend ? URL.createObjectURL(file) : await readUrl(file), img = new Image(), keep = backend ? 1.5e6 : KEEP_PICTURE;
   if (!src) return null;
-  img.src = src;
-  try { await img.decode(); } catch { return null; }
-  if (file.size <= KEEP_PICTURE) return src;
-  for (const [side, quality] of [[1280, 0.85], [1000, 0.75], [720, 0.7]]) {
-    const k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
-    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
-    const out = c.toDataURL('image/jpeg', quality);
-    if (out.length * 0.75 <= KEEP_PICTURE) return out;
-  }
-  return null;
+  try {
+    img.src = src;
+    try { await img.decode(); } catch { return null; }
+    if (file.size <= keep && (!backend || MAILS.test(file.type))) return backend ? file : src;
+    if (backend && file.type === 'image/gif') return null; // drawn again it would stand still
+    for (const [side, quality] of backend ? [[1920, 0.88], [1280, 0.8]] : [[1280, 0.85], [1000, 0.75], [720, 0.7]]) {
+      const k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      const out = backend ? await new Promise((r) => { c.toBlob(r, 'image/jpeg', quality); }) : c.toDataURL('image/jpeg', quality);
+      if (out && (backend ? out.size : out.length * 0.75) <= keep) return out;
+    }
+    return null;
+  } finally { if (backend) URL.revokeObjectURL(src); }
+}
+// In the apps the engine keeps the files, and a draft only names them. The screen holds copies of pictures as long as it shows them.
+const LIMIT = 25 * 1048576; // what most mail providers take, counted as they and fmtSize count it
+const MOST = 4 * LIMIT; // more than this is never worth trying
+const toBlob = ({ data, type }) => new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type });
+/** A file of a draft, or of the message it answers. ref: its id or Content-ID. */
+async function fileOf(draft, ref) {
+  let why;
+  for (const message of [draft.id, draft.replyTo].filter(Boolean)) try { return toBlob(await backend.call('fileData', { message, attachment: ref })); } catch (e) { why ??= e; }
+  throw why;
+}
+/** Hand a file over to the engine: { id, name, type, size }. */
+async function give(file, name = file.name) {
+  const bytes = await readUrl(file);
+  if (!bytes) throw Object.assign(new Error('It could not be read. A folder has to be packed into one file first.'), { code: 'invalid' });
+  return (await backend.call('attachData', { name, type: file.type, bytes }))[0];
+}
+const coming = new Map(); // composer id -> files on their way to the engine: { key, name, size, type, done, slow, off }
+/** Work through files one after the other. Each is shown as coming when that takes a moment, and can be called off. */
+function bring(id, files, job) {
+  const list = () => coming.get(id) || [], bad = [], all = files.map((f) => ({ key: uid('a'), name: f.name, size: f.size, type: f.type }));
+  coming.set(id, [...list(), ...all]);
+  const show = () => { all.forEach((x) => { x.slow = true; }); redrawAll(); }, large = files.some((f) => f.size > 4e6), timer = setTimeout(show, large ? 0 : 300);
+  const work = (async () => {
+    if (large) await new Promise((r) => { setTimeout(r, 60); }); // handing it over keeps the page busy, so it is drawn before that
+    for (const [i, x] of all.entries()) {
+      try { if (!x.off) await job(files[i], x); } catch (e) { bad.push([x.name, e]); }
+      coming.set(id, list().filter((y) => y !== x)); redrawAll();
+    }
+    clearTimeout(timer);
+    if (bad.length) toast(`${bad.length > 1 ? `${bad.length} files` : `“${bad[0][0]}”`} could not be added. ${reasonOf(bad[0][1])}`, { icon: 'triangle-alert', ms: 9000 });
+  })();
+  all.forEach((x) => { x.done = work; });
+  return work;
+}
+/** Name files in a draft, also when its window was closed while they were on their way. */
+function attachTo(id, draft, files) {
+  const now = find(id), m = now || byId('messages', draft.id);
+  if (now) put(id, { attachments: [...now.draft.attachments, ...files] });
+  else if (m?.folder === 'drafts') transact(null, (t) => t.set('messages', m.id, { attachments: [...(m.attachments || []), ...files] }));
+}
+/** How large a message is with its files and the pictures in its text. */
+export const weightOf = (d) => [...(d.attachments || []), ...(d.inline || []).filter((f) => f.cid && d.html?.includes(f.cid))].reduce((n, a) => n + (a.size || 0), d.html?.length || 0);
+const TOO_MUCH = 'Many mail providers take no more than 25 MB';
+/** The picture of an attached picture, else a symbol for the kind of file. */
+function Thumb({ a, draft }) {
+  const [url, setUrl] = useState(null), known = a.dataUrl || (a.picture && pictureUrl(a.picture));
+  useEffect(() => {
+    if (!backend || known || !SHOWS.test(a.type) || a.size > 5e6) return;
+    let made = null, gone = false;
+    fileOf(draft, a.id).then((b) => { if (!gone) setUrl(made = URL.createObjectURL(b)); }, () => {}); // the symbol stays
+    return () => { gone = true; if (made) URL.revokeObjectURL(made); };
+  }, [a.id]);
+  const src = known || url;
+  return src ? html`<img src=${src} alt="" />` : html`<span class="cz-fi"><${Icon} n=${fileIcon(a.name, a.type)} size=${19} /></span>`;
 }
 
 // --- formatting toolbar -------------------------------------------------------------------------
@@ -394,11 +493,13 @@ function Editor({ id, active = true, hidden }) {
   const root = useRef(), text = useRef(), subject = useRef(), files = useRef(), picture = useRef(), api = useRef({});
   const folded = useRef(''), same = useRef({}), range = useRef(null), asked = useRef(false), busy = useRef(false), seen = useRef({});
   const [quoted, setQuoted] = useState('none'), [error, setError] = useState(null), [dropping, setDropping] = useState(false);
-  const [extra, setExtra] = useState({}), [subjectOpen, setSubjectOpen] = useState(false);
+  const [extra, setExtra] = useState({}), [subjectOpen, setSubjectOpen] = useState(false), [hold, setHold] = useState('');
+  const tail = useRef(null), pictures = useRef(new Map()); // the earlier text while it is shown; Content-ID -> address of the copy on the screen
   const sender = useRef(c?.draft.account), signature = useRef(c && signatureHtml(accountOf(c.draft.account))); // what the app put in, also when that account is gone
 
   // The text lives in the page while it is being written: filled once here, read back on every change.
-  const read = () => { const now = toMessage(text.current); return (now === same.current.now ? same.current.source : now) + folded.current; };
+  // Earlier text that is only shown keeps the look it came with, which the editor cannot show.
+  const read = () => { const now = toMessage(text.current), end = tail.current; return (now === same.current.now ? same.current.source : end && now.endsWith(end.now) ? now.slice(0, -end.now.length) + end.source : now) + folded.current; };
   const settle = (source) => { same.current = { now: toMessage(text.current), source }; };
   useLayoutEffect(() => {
     const [source, quote] = splitQuote(find(id).draft.html || '');
@@ -408,6 +509,8 @@ function Editor({ id, active = true, hidden }) {
     settle(source);
     setQuoted(quote ? 'folded' : 'none');
     document.execCommand('defaultParagraphSeparator', false, 'p');
+    showPictures();
+    return () => { pictures.current.forEach((url) => URL.revokeObjectURL(url)); pictures.current.clear(); };
   }, []);
   /** The selection in the text, or where it was before the focus went elsewhere. */
   const here = () => {
@@ -449,7 +552,8 @@ function Editor({ id, active = true, hidden }) {
     else if (draft.kind === 'new' && !draft.subject.trim() && subject.current) subject.current.focus();
     else caretTo(0);
   };
-  useEffect(() => {
+  // Before the window is drawn: whoever types at once must not lose the first letters.
+  useLayoutEffect(() => {
     if (!active) return;
     const inline = find(id).mode === 'inline', again = inline && begun.has(id);
     if (inline) begun.add(id);
@@ -467,16 +571,44 @@ function Editor({ id, active = true, hidden }) {
   const original = c?.draft.replyTo && byId('messages', c.draft.replyTo)?.html;
   useLayoutEffect(() => { if (original) rework(() => requote(c.draft.kind, [quoteHtml(early(), c.draft.kind === 'forward')])); }, [original]);
 
+  /** Apps: fetch the pictures the text names. Those of other people stay as blocked as they are in the message itself. */
+  function showPictures() {
+    if (!backend) return;
+    const { draft } = find(id);
+    for (const img of text.current.querySelectorAll('img[data-held]:not([src]):not([data-wait])')) {
+      const at = img.dataset.held || img.dataset.remote || '', cid = /^cid:/i.test(at) && at.slice(4);
+      if (cid && pictures.current.has(cid)) { img.src = pictures.current.get(cid); continue; }
+      if (!cid && (!/^https?:/i.test(at) || img.closest('[data-quote]'))) continue;
+      img.dataset.wait = '';
+      (cid ? fileOf(draft, draft.inline?.find((f) => f.cid === cid)?.id || cid).catch(() => fileOf(draft, cid)) : backend.call('remotePicture', { url: at }).then(toBlob)).then((blob) => {
+        if (!text.current) return;
+        const url = pictures.current.get(at.replace(/^cid:/i, '')) || URL.createObjectURL(blob);
+        pictures.current.set(at.replace(/^cid:/i, ''), url);
+        delete img.dataset.wait; img.src = url;
+      }, () => { delete img.dataset.wait; img.dataset.lost = ''; });
+    }
+  }
+
   if (!c) return null;
   const d = c.draft, inline = c.mode === 'inline', acc = accountOf(d.account), source = d.replyTo && byId('messages', d.replyTo);
   const edit = (patch) => { put(id, patch); if (error && FIELDS.some((f) => f in patch)) setError(null); };
+  /** Which colour looks like this in the window at the moment? The browser sometimes writes down what it shows, not what was chosen. */
+  const inkLike = (hex) => [...INKS, ['none']].find(([k]) => {
+    const probe = root.current.appendChild(document.createElement('i')); probe.dataset.ink = k;
+    const now = getComputedStyle(probe).color; probe.remove();
+    return now === rgb(hex);
+  });
   const changed = () => {
     // The name travels with a colour, so it can follow the light or dark theme. The browser may have copied another name along.
-    for (const f of text.current.querySelectorAll('font[color]')) {
-      const key = f.color === NO_INK ? 'none' : INKS.find((x) => x[2] === f.color)?.[0];
+    for (const f of text.current.querySelectorAll('font[color], font[face]')) {
+      if (f.closest('[data-quote]')) continue;
+      const key = f.color === NO_INK ? 'none' : (INKS.find((x) => x[2] === f.color) || (f.color && !f.dataset.ink && inkLike(f.color)))?.[0];
       if (key) f.dataset.ink = key;
-      if (key === 'none') f.removeAttribute('color');
+      if (key === 'none') f.removeAttribute('color'); else if (key) f.setAttribute('color', INKS.find(([k]) => k === key)[2]);
+      f.removeAttribute('face');
     }
+    // Joining lines makes the browser write down how they looked, in the colours of this window.
+    for (const x of text.current.querySelectorAll('[style]')) if (x.style.backgroundColor !== HIGHLIGHT_RGB) x.removeAttribute('style'); else if (x.style.length > 1) x.setAttribute('style', `background-color: ${HIGHLIGHT_RGB}`);
     const now = read();
     if (now !== find(id)?.draft.html) put(id, { html: now });
   };
@@ -492,6 +624,13 @@ function Editor({ id, active = true, hidden }) {
     const s = getSelection(), before = s.isCollapsed && /List$/.test(cmd) && caretOffset();
     document.execCommand('styleWithCSS', false, false);
     document.execCommand(cmd, false, value);
+    // With nothing marked it is about what is typed next, which this command leaves as it is.
+    if (cmd === 'removeFormat' && s.isCollapsed) {
+      const m = marksAt(text.current);
+      for (const [k, c] of [['bold', 'bold'], ['italic', 'italic'], ['underline', 'underline'], ['strike', 'strikeThrough']]) if (m[k]) document.execCommand(c);
+      if (m.ink && m.ink !== 'none') document.execCommand('foreColor', false, NO_INK);
+      if (m.mark) document.execCommand('hiliteColor', false, 'initial');
+    }
     // Chrome can move the caret to the start of the line when it makes a list. Counting letters cannot tell the end of
     // one line from the empty line after it, so a caret that stayed where it was is left alone.
     if (before && caretOffset() !== before) caretTo(before);
@@ -505,6 +644,12 @@ function Editor({ id, active = true, hidden }) {
     changed();
   };
 
+  const onClick = (e) => {
+    const el = text.current, end = el.lastElementChild;
+    if (e.target.closest('a')) e.preventDefault();
+    // In the empty space below the signature the browser would go on writing inside the signature.
+    if (e.target === el && end?.matches('[data-signature]') && e.clientY > end.getBoundingClientRect().bottom && getSelection().isCollapsed) endOfText();
+  };
   const link = (anchor) => {
     const r = (here() || (caretTo(0), here())).cloneRange();
     const n = r.startContainer, old = (n.nodeType === 1 ? n : n.parentElement).closest('a[href]'), was = old ? old.textContent : r.toString();
@@ -514,12 +659,47 @@ function Editor({ id, active = true, hidden }) {
       onSave=${(href, label) => { close(); focusText(old ? whole() : r); label === was && !r.collapsed && !old ? exec('createLink', href) : insert(parse(`<a href="${esc(href)}">${esc(label)}</a>`)); }} />`, { label: 'Link', width: 300, cls: 'cz-pop', onClose: () => { if (text.current) focusText(r); } });
   };
 
+  /** Take a picture into the message: { cid, url, alt }. Null when it cannot be shown in a text. */
+  const takeIn = async (blob, name) => {
+    const small = await pictureFor(blob);
+    if (!small) return null;
+    const a = await give(small, small === blob ? name : name.replace(/(\.\w{1,5})?$/, '.jpg')), cid = `${a.id}@${acc.email.split('@')[1] || 'mail'}`, now = find(id);
+    if (!now || !text.current) { attachTo(id, d, [a]); return {}; } // the window was closed meanwhile
+    const url = URL.createObjectURL(small);
+    pictures.current.set(cid, url);
+    put(id, { inline: [...(now.draft.inline || []), { ...a, cid }] });
+    return { cid, url };
+  };
+  /** Pictures pasted along with a text come from a web page or another program. */
+  const adopt = () => {
+    const all = [...text.current.querySelectorAll('img[data-wait]:not([data-held])')].filter((x) => x.dataset.wait);
+    if (all.length) bring(id, all.map((x) => ({ img: x, name: x.alt || 'Picture', type: 'image/png' })), async ({ img }) => {
+      const from = img.dataset.wait;
+      let made = null;
+      try {
+        const [, type, data] = /^data:([^;,]+);base64,(.+)$/is.exec(from) || [];
+        made = await takeIn(toBlob(data ? { type, data } : await backend.call('remotePicture', { url: from })), 'picture.png');
+      } finally { if (!made?.cid) img.remove(); }
+      if (made?.cid) { img.src = made.url; img.dataset.held = `cid:${made.cid}`; delete img.dataset.wait; }
+      if (text.current) changed();
+    });
+  };
   const addFiles = async (picked) => {
+    if (backend) {
+      const fine = [...picked].filter((f) => f.size <= MOST), big = [...picked].find((f) => f.size > MOST);
+      if (big) toast(`“${big.name}” is too large to send by mail. Share it another way, for example with a link.`, { icon: 'triangle-alert', ms: 9000 });
+      return bring(id, fine, async (f, x) => { const a = await give(f, f.name || 'Pasted file'); if (!x.off) attachTo(id, d, [a]); });
+    }
     const list = await Promise.all([...picked].map(async (f) => ({ id: uid('a'), name: f.name || 'Pasted picture.png', size: f.size, type: f.type, ...(SHOWS.test(f.type) && f.size < KEEP_PICTURE && { dataUrl: await readUrl(f) }) })));
     const now = find(id);
     if (now && list.length) put(id, { attachments: [...now.draft.attachments, ...list] });
   };
   const addPicture = async (picked) => {
+    if (backend) return bring(id, [...picked], async (f, x) => {
+      const made = await takeIn(f.id ? await fileOf(d, f.id) : f, f.name || 'picture.png');
+      if (made?.cid) { if (!x.off) insert(parse(`<img src="${made.url}" data-held="cid:${esc(made.cid)}" alt="${esc((f.name || '').replace(/\.\w+$/, ''))}">`)); }
+      else if (!made) { attachTo(id, d, [f.id ? f : await give(f)]); toast(`${f.name} cannot be shown in the text, so it is attached`); }
+    });
     for (const f of [...picked]) {
       const src = await pictureFor(f);
       if (!find(id)) return;
@@ -527,11 +707,27 @@ function Editor({ id, active = true, hidden }) {
       else { await addFiles([f]); toast(`${f.name} cannot be shown in the text, so it is attached`); }
     }
   };
+  /** Apps: the system's own dialog. It copies the files, which takes a moment once it is closed. */
+  const choose = async (images) => {
+    const slow = () => setTimeout(() => setHold('Adding files'), 300);
+    let timer = 0;
+    const back = () => { timer ||= slow(); };
+    addEventListener('focus', back);
+    const list = await ask('attach', { multiple: true, images });
+    removeEventListener('focus', back); clearTimeout(timer); setHold('');
+    if (!list?.length) return;
+    const shown = images ? list.filter((f) => SHOWS.test(f.type) && f.size < 60e6) : [], rest = list.filter((f) => !shown.includes(f));
+    if (rest.length) attachTo(id, d, rest);
+    if (shown.length) addPicture(shown);
+  };
   const onPaste = (e) => {
     const from = e.clipboardData, rich = from.getData('text/html'), flat = from.getData('text/plain');
     e.preventDefault();
-    if (from.files.length && !flat) addFiles(from.files);
-    else if (rich) insert(toEditor(rich, { pasted: true }));
+    if (from.files.length && !flat) {
+      const shown = backend ? [...from.files].filter((f) => SHOWS.test(f.type)) : [], rest = [...from.files].filter((f) => !shown.includes(f));
+      if (shown.length) addPicture(shown);
+      if (rest.length) addFiles(rest);
+    } else if (rich) { insert(toEditor(rich, { pasted: true, own: pictures.current })); if (backend) adopt(); }
     else exec('insertText', flat);
   };
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
@@ -557,21 +753,23 @@ function Editor({ id, active = true, hidden }) {
   const accountMenu = (e) => openMenu(e, state.accounts.map((a) => ({ id: a.id, label: html`<span class="cz-acc"><${ProviderMark} account=${a} size=${22} /><span><b class="clip">${a.label}</b><small class="clip">${a.email}</small></span></span>`, checked: a.id === acc.id, onClick: () => { setAccount(a); focusText(range.current); } })), { label: 'Send from', cls: 'cz-menu' });
   const showQuote = (show) => {
     const el = text.current, whole = read();
-    if (show) { el.append(toEditor(folded.current).content); folded.current = ''; settle(whole); }
+    if (show) { const source = folded.current; el.append(toEditor(source).content); folded.current = ''; keepTail(source); settle(whole); showPictures(); }
     else {
       const [own, quote] = splitQuote(whole);
       if (!quote) return;
-      el.querySelector(':scope > [data-quote]').remove(); folded.current = quote; settle(own);
+      el.querySelector(':scope > [data-quote]').remove(); folded.current = quote; tail.current = null; settle(own);
     }
     setQuoted(show ? 'shown' : 'folded');
   };
+  /** Remember what the earlier text on the screen was made from. */
+  const keepTail = (source) => { const box = document.createElement('div'), node = text.current.querySelector(':scope > [data-quote]'); if (node) box.append(node.cloneNode(true)); tail.current = node && node === text.current.lastElementChild ? { now: toMessage(box), source } : null; };
   const early = () => ({ ...source, html: undefined }); // the message as it was before its text had come
   /** Put the quote for this kind of reply in the place of one the app made before. One the writer has edited stays. */
   const requote = (kind, olds = [...[source, early()].flatMap((m) => [quoteHtml(m), quoteHtml(m, true)]), splitQuote(find(id).initial || '')[1]]) => {
     const next = quoteHtml(source, kind === 'forward');
     if (folded.current) { if (olds.includes(folded.current)) folded.current = next; return; }
     const node = text.current.querySelector(':scope > [data-quote]');
-    if (node && olds.some((x) => x && node.isEqualNode(toEditor(x).content.firstElementChild))) node.replaceWith(toEditor(next).content);
+    if (node && olds.some((x) => x && node.isEqualNode(toEditor(x).content.firstElementChild))) { node.replaceWith(toEditor(next).content); keepTail(next); showPictures(); }
   };
   const setKind = (kind) => {
     if (kind === d.kind) return;
@@ -596,11 +794,17 @@ function Editor({ id, active = true, hidden }) {
   const ownText = () => { const t = parse(toMessage(text.current)), sign = freeSignature(t.content, ownSignatures(signature.current)); sign?.remove(); t.content.querySelectorAll('[data-quote]').forEach((x) => x.remove()); return t.innerHTML; };
   const useTemplate = (t) => {
     if (!plain(ownText()) && !here()) caretTo(0);
-    insert(toEditor(t.html));
+    insert(toEditor(t.html)); showPictures();
     if (t.subject && !find(id).draft.subject.trim()) put(id, { subject: t.subject });
   };
+  /** A template outlives this message, so it takes its pictures along. */
+  const selfContained = async (source) => {
+    const t = parse(source);
+    if (backend) for (const img of t.content.querySelectorAll('img[src^="cid:"]')) { const src = await fileOf(d, img.getAttribute('src').slice(4)).then(readUrl).catch(() => null); if (src) img.setAttribute('src', src); else img.remove(); }
+    return t.innerHTML;
+  };
   const saveTemplate = async () => {
-    const back = stay(), body = ownText().replace(/(<p><br><\/p>\s*)+$/, ''), name = await promptDialog({ title: 'Save as template', label: 'Template name', value: bareSubject(find(id)?.draft.subject) });
+    const back = stay(), body = await selfContained(ownText().replace(/(<p><br><\/p>\s*)+$/, '')), name = await promptDialog({ title: 'Save as template', label: 'Template name', value: bareSubject(find(id)?.draft.subject) });
     back();
     if (name) transact(`Template "${name}" saved`, (t) => t.add('templates', { id: uid('tp'), name, subject: bareSubject(find(id)?.draft.subject), html: body }));
   };
@@ -610,7 +814,7 @@ function Editor({ id, active = true, hidden }) {
     { label: 'Manage templates', icon: 'settings-2', onClick: () => openSettings('templates') },
   ];
   const more = (e) => openMenu(e, [
-    ...(root.current.offsetWidth < 440 ? [{ label: 'Insert picture', icon: 'image', onClick: () => picture.current.click() }, { label: 'Templates', icon: 'file-text', items: templateItems() }, '-'] : []),
+    ...(root.current.offsetWidth < 440 ? [{ label: 'Insert picture', icon: 'image', onClick: () => (backend ? choose(true) : picture.current.click()) }, { label: 'Templates', icon: 'file-text', items: templateItems() }, '-'] : []),
     { heading: 'Importance' },
     { label: 'High', icon: 'triangle-alert', checked: d.importance === 'high', onClick: () => edit({ importance: 'high' }) },
     { label: 'Normal', icon: 'minus', checked: !['high', 'low'].includes(d.importance), onClick: () => edit({ importance: 'normal' }) },
@@ -622,7 +826,8 @@ function Editor({ id, active = true, hidden }) {
   // --- sending ---
   const ready = async () => {
     FIELDS.forEach((f) => api.current[f]?.commit());
-    const now = find(id).draft, fail = (field, message) => { setError({ field, message }); api.current[field]?.focus(); return false; };
+    if (coming.get(id)?.length) { setHold('Waiting for files'); while (coming.get(id)?.length) await coming.get(id)[0].done; setHold(''); if (!find(id)) return false; }
+    const now = find(id).draft, weight = weightOf(now), fail = (field, message) => { setError({ field, message }); api.current[field]?.focus(); return false; };
     if (!FIELDS.some((f) => now[f].length)) return fail('to', 'Add at least one recipient');
     const wrong = FIELDS.find((f) => now[f].some((p) => !valid(p.email)));
     if (wrong) return fail(wrong, `${now[wrong].find((p) => !valid(p.email)).email} is not a complete address`);
@@ -630,8 +835,9 @@ function Editor({ id, active = true, hidden }) {
       asked.current = true;
       if (!(await confirmDialog({ title: 'Send without a subject?', text: 'The subject line is empty.', ok: 'Send' }))) { setSubjectOpen(true); setTimeout(() => subject.current?.focus()); return false; }
     }
-    if (state.settings.attachmentCheck && !now.attachments.length && MENTIONS_FILE.test(plain(ownText()))
+    if (state.settings.attachmentCheck && !now.attachments.length && !/<img/.test(ownText()) && MENTIONS_FILE.test(plain(ownText()))
       && !(await confirmDialog({ title: 'Send without an attachment?', text: 'Your message mentions an attachment, but no file is attached.', ok: 'Send' }))) { focusText(); return false; }
+    if (backend && weight > LIMIT && !(await confirmDialog({ title: 'Send such a large message?', text: `It has ${fmtSize(weight)}. ${TOO_MUCH}, so it may come back.`, ok: 'Send anyway' }))) return false;
     return true;
   };
   const send = async (when) => {
@@ -657,10 +863,13 @@ function Editor({ id, active = true, hidden }) {
     if (inline && !(ctrl && key === 'k')) e.stopPropagation();
   };
 
-  const who = (field) => ({ id, field, draft: d, api, error: error?.field === field && error.message, onEdit: edit });
+  const who = (field) => ({ id, field, draft: d, api, refused, error: error?.field === field && error.message, onEdit: edit });
   // Cc and Bcc stay once they have been shown, so removing the last name does not take the field away.
   const shown = seen.current, cc = (shown.cc ||= d.cc.length > 0 || !!extra.cc), bcc = (shown.bcc ||= d.bcc.length > 0 || !!extra.bcc);
-  const saved = !waiting.has(id) && isSaved() && byId('messages', d.id)?.folder === 'drafts';
+  // Why it came back, until the address that was refused is gone from it.
+  const failed = backend && byId('messages', d.id)?.sendStatus, refused = new Set(failed?.state === 'failed' ? failed.refused?.map((r) => r.address.toLowerCase()) : []);
+  const why = failed?.state === 'failed' && (!refused.size || FIELDS.some((f) => d[f]?.some((x) => refused.has(x.email.toLowerCase())))) && failed.text;
+  const saved = !waiting.has(id) && !going.has(id) && isSaved() && byId('messages', d.id)?.folder === 'drafts', late = (coming.get(id) || []).filter((x) => x.slow && !x.off);
   const from = html`<button type="button" class="cz-from" aria-label=${`Send from ${acc.email}`} aria-haspopup="menu" title="Send from" onClick=${accountMenu}><${ProviderMark} account=${acc} size=${20} /><span class="clip">${acc.email}</span><${Icon} n="chevron-down" size=${15} /></button>`;
   const [kindLabel, kindIcon] = KINDS[d.kind] || KINDS.reply;
 
@@ -668,29 +877,32 @@ function Editor({ id, active = true, hidden }) {
     <div class="cz-main"><div class="cz-top">
       ${inline ? html`<div class="cz-head"><button type="button" class="cz-kind" aria-haspopup="menu" title="Reply type" onClick=${kindMenu}><${Icon} n=${kindIcon} size=${17} /><span>${kindLabel}</span><${Icon} n="chevron-down" size=${15} /></button>${from}<${IconBtn} n="maximize-2" size=${16} label="Open in a window" onClick=${popOut} /></div>`
         : html`<div class="cz-row"><span class="cz-label" aria-hidden="true">From</span>${from}</div>`}
+      ${why && html`<p class="cz-error" role="status"><${Icon} n="triangle-alert" size=${15} /><span>Not sent. ${why}</span></p>`}
       <${Recipients} label="To" ...${who('to')}>${(!cc || !bcc) && html`<div class="cz-add">${!cc && html`<button type="button" onClick=${() => setExtra({ ...extra, cc: true })}>Cc</button>`}${!bcc && html`<button type="button" onClick=${() => setExtra({ ...extra, bcc: true })}>Bcc</button>`}</div>`}<//>
       ${cc && html`<${Recipients} key="cc" label="Cc" autofocus=${extra.cc && !d.cc.length} ...${who('cc')} />`}
       ${bcc && html`<${Recipients} key="bcc" label="Bcc" autofocus=${extra.bcc && !d.bcc.length} ...${who('bcc')} />`}
-      ${(!inline || subjectOpen) && html`<div class="cz-row"><label class="cz-label" for=${`${id}-subject`}>Subject</label><input ref=${subject} id=${`${id}-subject`} class="cz-subject" type="text" autocomplete="off" value=${d.subject} onInput=${(e) => edit({ subject: e.target.value })} onKeyDown=${(e) => { if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.isComposing) { e.preventDefault(); caretTo(0); } }} /></div>`}
+      ${(!inline || subjectOpen) && html`<div class="cz-row"><label class="cz-label" for=${`${id}-subject`}>Subject</label><input ref=${subject} id=${`${id}-subject`} class="cz-subject" type="text" autocomplete="off" spellcheck=${true} autocapitalize="sentences" lang=${navigator.language} value=${d.subject} onInput=${(e) => edit({ subject: e.target.value })} onKeyDown=${(e) => { if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.isComposing) { e.preventDefault(); caretTo(0); } }} /></div>`}
       ${(d.importance === 'high' || d.importance === 'low' || d.readReceipt) && html`<div class="cz-flags">
         ${d.importance === 'high' && html`<span class="cz-flag high"><${Icon} n="triangle-alert" size=${15} />High importance<button type="button" aria-label="Remove high importance" onClick=${() => edit({ importance: 'normal' })}><${Icon} n="x" size=${14} /></button></span>`}
         ${d.importance === 'low' && html`<span class="cz-flag"><${Icon} n="arrow-down" size=${15} />Low importance<button type="button" aria-label="Remove low importance" onClick=${() => edit({ importance: 'normal' })}><${Icon} n="x" size=${14} /></button></span>`}
         ${d.readReceipt && html`<span class="cz-flag"><${Icon} n="mail-check" size=${15} />Read receipt<button type="button" aria-label="Remove read receipt" onClick=${() => edit({ readReceipt: false })}><${Icon} n="x" size=${14} /></button></span>`}</div>`}
     </div>
     <div class="cz-body" onMouseDown=${(e) => { if (e.target === e.currentTarget) { e.preventDefault(); endOfText(); } }}>
-      <div ref=${text} class="cz-text" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message" spellcheck=${true} onInput=${onInput} onPaste=${onPaste} onClick=${(e) => { if (e.target.closest('a')) e.preventDefault(); }}></div>
+      <div ref=${text} class="cz-text" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message" spellcheck=${true} autocapitalize="sentences" lang=${navigator.language} onInput=${onInput} onPaste=${onPaste} onClick=${onClick}></div>
       ${quoted !== 'none' && html`<button type="button" class="cz-earlier" aria-expanded=${String(quoted === 'shown')} onMouseDown=${(e) => e.preventDefault()} onClick=${() => showQuote(quoted === 'folded')}><${Icon} n="ellipsis" size=${16} />${quoted === 'shown' ? 'Fold earlier text' : 'Show earlier text'}</button>`}
     </div>
-    ${d.attachments.length > 0 && html`<ul class="cz-files scroll-y" aria-label="Attachments">${d.attachments.map((a) => { const src = a.dataUrl || (a.picture && pictureUrl(a.picture)); return html`<li key=${a.id}>${src ? html`<img src=${src} alt="" />` : html`<span class="cz-fi"><${Icon} n=${fileIcon(a.name, a.type)} size=${19} /></span>`}<span><b class="clip" title=${a.name}>${a.name}</b><small class="num">${fmtSize(a.size)}</small></span><button type="button" class="cz-x" aria-label=${`Remove ${a.name}`} onClick=${() => edit({ attachments: find(id).draft.attachments.filter((x) => x.id !== a.id) })}><${Icon} n="x" size=${15} /></button></li>`; })}</ul>`}</div>
+    ${(d.attachments.length > 0 || late.length > 0) && html`<ul class="cz-files scroll-y" aria-label="Attachments">${d.attachments.map((a) => html`<li key=${a.id}><${Thumb} a=${a} draft=${d} /><span><b class="clip" title=${a.name}>${a.name}</b><small class="num">${fmtSize(a.size)}</small></span><button type="button" class="cz-x" aria-label=${`Remove ${a.name}`} onClick=${() => edit({ attachments: find(id).draft.attachments.filter((x) => x.id !== a.id) })}><${Icon} n="x" size=${15} /></button></li>`)}
+      ${late.map((x) => html`<li key=${x.key} class="cz-coming" role="status"><span class="cz-fi"><${Icon} n=${fileIcon(x.name, x.type)} size=${19} /></span><span><b class="clip" title=${x.name}>${x.name}</b><small>Adding</small></span><button type="button" class="cz-x" aria-label=${`Do not add ${x.name}`} onClick=${() => { x.off = true; redrawAll(); }}><${Icon} n="x" size=${15} /></button></li>`)}</ul>`}
+    ${backend && weightOf(d) > LIMIT && html`<p class="cz-size" role="status"><${Icon} n="triangle-alert" size=${15} /><span>This message has ${fmtSize(weightOf(d))}. ${TOO_MUCH}.</span></p>`}</div>
     <div class="cz-foot">
       <${Toolbar} text=${text} exec=${exec} onLink=${link} onColour=${colour} />
       <div class="cz-send" onMouseDown=${(e) => e.preventDefault()}>
         <div class="cz-split"><${Btn} kind="send" icon="send" title="Send (Ctrl Enter)" onClick=${() => send()}>Send<//><button type="button" class="btn send" aria-label="Send later" aria-haspopup="menu" title="Send later" onClick=${laterMenu}><${Icon} n="chevron-down" size=${16} /></button></div>
-        <${IconBtn} n="paperclip" label="Attach files" onClick=${() => files.current.click()} />
-        <${IconBtn} n="image" label="Insert picture" cls="cz-wide" onClick=${() => picture.current.click()} />
+        <${IconBtn} n="paperclip" label="Attach files" onClick=${() => (backend ? choose(false) : files.current.click())} />
+        <${IconBtn} n="image" label="Insert picture" cls="cz-wide" onClick=${() => (backend ? choose(true) : picture.current.click())} />
         <${IconBtn} n="file-text" label="Templates" cls="cz-wide" aria-haspopup="menu" onClick=${(e) => openMenu(e, templateItems(), { label: 'Templates' })} />
         <${IconBtn} n="ellipsis" label="Message options" aria-haspopup="menu" onClick=${more} />
-        <span class="cz-saved">${saved ? 'Saved' : ''}</span>
+        <span class="cz-saved" role="status">${hold || (saved ? 'Saved' : backend && !isSaved() ? 'Not saved yet' : '')}</span>
         <${IconBtn} n="trash-2" label="Discard" onClick=${discard} />
       </div>
     </div>
@@ -701,6 +913,24 @@ function Editor({ id, active = true, hidden }) {
 }
 /** The editor for one composer. The mail view shows it under a conversation when the mode is 'inline'. */
 export const Composer = ({ id, ...rest }) => (find(id) ? html`<${Editor} key=${id} id=${id} ...${rest} />` : null);
+
+// --- after sending ------------------------------------------------------------------------------
+/** What happened to a message that did not simply go out, and the way on from there. For the place above its text. */
+export function SendState({ message: m }) {
+  const s = m.sendStatus, [busy, setBusy] = useState(false);
+  if (!backend || (!s && m.folder !== 'outbox')) return null;
+  const run = (job) => async () => { setBusy(true); try { await job(); } finally { setBusy(false); } };
+  const btn = (label, job) => html`<${Btn} key=${label} small disabled=${busy} onClick=${run(job)}>${label}<//>`;
+  const line = (icon, words, ...ways) => html`<p class="ban" role="status"><${Icon} n=${icon} /><span>${words}</span>${ways.some(Boolean) && html`<span class="cz-ways">${ways}</span>`}</p>`;
+  const again = btn('Try again', () => settleSend(m, 'again')), edit = btn('Edit', () => takeBack(m)), done = btn('OK', () => transact(null, (t) => t.set('messages', m.id, { sendStatus: null })));
+  if (!s) return m.sendAt > Date.now() ? line('send', 'Goes out in a moment.', btn('Undo', () => takeBack(m))) : line('send', 'Going out now.');
+  if (s.state === 'waiting') return line('clock', s.text, again, edit);
+  if (s.state === 'checking') return line('refresh-cw', s.text);
+  if (s.state === 'unsure') return line('circle-help', s.text, btn('It was sent', () => settleSend(m, 'sent')), btn('Send again', () => settleSend(m, 'again')), btn('Edit', () => settleSend(m, 'edit')));
+  if (s.state === 'failed') return line('triangle-alert', `Not sent. ${s.text}`, btn('Edit', () => editDraft(m)), btn('Try again', () => sendNow(m)));
+  if (s.state === 'partial') return line('triangle-alert', s.text, s.refused?.length > 0 && btn('Correct the address', () => writeAgain(m, s.refused.map((r) => ({ name: '', email: r.address })))), done);
+  return line('info', s.text, done);
+}
 
 // --- docked windows -----------------------------------------------------------------------------
 const FULL = 540, BAR = 220, MORE = 64, GAP = 12;

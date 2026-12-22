@@ -1,10 +1,12 @@
 // People: the address book, a contact's page with their mail and events, the contact card popover and the editor.
 import { html, cx, Icon, IconBtn, Btn, Avatar, Side, Empty, Field, Select, Switch, DialogHead, useMedia, PHONE, openMenu, openPopover, openDialog, confirmDialog, toast, useState, useEffect, useRef } from '../lib/ui.js';
 import { useApp, setUI, transact, uid, byId, state, ui } from '../store.js';
+import { backend } from '../backend.js';
+import { keep as keepMail } from '../live.js';
 import { openCompose, revealMessage } from '../actions.js';
 import { plain } from '../search.js';
 import { startOfDay, addDays, dayDiff, fmtStamp, fmtTime, fmtDate } from '../lib/dates.js';
-import { openEventEditor, occurrences } from './calendar.js';
+import { openEventEditor, occurrences, Trouble } from './calendar.js';
 
 const SOON = 60; // days ahead for "Birthdays soon"
 const low = (s) => String(s || '').trim().toLowerCase();
@@ -37,6 +39,30 @@ function birthday(c) {
 }
 const birthdaysSoon = () => state.contacts.map((c) => ({ c, b: birthday(c) })).filter((x) => x.b && x.b.days <= SOON).sort((a, b) => a.b.next - b.b.next).map((x) => x.c);
 
+/** Accounts whose address book is in the app. The other contacts are on this device only. */
+const books = () => state.accounts.filter((a) => a.sync?.contacts);
+const homeOf = (c) => byId('accounts', c.account)?.email || 'This device';
+const firstBook = () => (books().find((a) => a.id === state.settings.defaultAccount) || books()[0])?.id || '';
+
+// Pictures come from the account, and only for the people on the screen. Null while there is none.
+const faces = new Map(), waiting = new Map();
+const watch = backend && globalThis.IntersectionObserver && new IntersectionObserver((list) => list.forEach((x) => { if (x.isIntersecting) { const f = waiting.get(x.target); watch.unobserve(x.target); waiting.delete(x.target); f?.(); } }), { rootMargin: '120px' });
+/** Avatar of a contact, with the picture once it is there. */
+function Face({ c, size }) {
+  const key = c?.photo ? `${c.id} ${c.photo}` : '', [, seen] = useState(0), el = useRef(), url = faces.get(key);
+  useEffect(() => {
+    if (!backend || !key || faces.has(key)) return;
+    const node = el.current;
+    waiting.set(node, () => {
+      faces.set(key, null);
+      backend.call('contactPhoto', { id: c.id }).then((r) => { if (r?.url) faces.set(key, r.url); seen((n) => n + 1); }, () => faces.delete(key));
+    });
+    watch.observe(node);
+    return () => { watch.unobserve(node); waiting.delete(node); };
+  }, [key]);
+  return html`<span class="people-face" ref=${el}><${Avatar} person=${c} size=${size} />${url && html`<img src=${url} alt="" width=${size} height=${size} />`}</span>`;
+}
+
 /** The latest conversations with any of these addresses. */
 function recentMail(emails, max = 6) {
   const set = new Set(emails.map(low)), rows = new Map();
@@ -48,18 +74,34 @@ function recentMail(emails, max = 6) {
   }
   return [...rows.values()].sort((a, b) => b.date - a.date).slice(0, max);
 }
+/** What to look for: mail from or to any of these addresses. */
+const mailQuery = (emails) => emails.flatMap((x) => [`from:${x}`, `to:${x}`]).join(' OR ');
+/** The screens hold the newest mail only. The engine adds what else is on this device, then what the server finds. True while it looks. */
+function useOlderMail(emails) {
+  const query = mailQuery(emails), [busy, setBusy] = useState(!!backend && !!query);
+  useEffect(() => {
+    if (!backend || !query) { setBusy(false); return; }
+    let on = true;
+    setBusy(true);
+    const take = (r, more) => { if (on) { keepMail(r.messages || []); setBusy(more); } }, off = backend.on('search', (r) => { if (r.query === query) take(r, !r.done); });
+    const later = setTimeout(() => backend.call('search', { query, account: 'all', limit: 30 }).then((r) => take(r, !!r.searching), () => { if (on) setBusy(false); }), 250); // not for everybody somebody passes with the arrow keys
+    return () => { on = false; off(); clearTimeout(later); backend.call('search', { stop: true }).catch(() => {}); };
+  }, [query]);
+  return busy;
+}
 /** Coming events they are invited to or organise, with the next date of repeating ones. Deleted repeats do not count. */
 function upcoming(emails, max = 6) {
   const set = new Set(emails.map(low)), now = Date.now(), next = new Map();
-  const theirs = state.events.filter((e) => [e.organizer, ...(e.guests || [])].some((p) => p && set.has(low(p.email))));
+  const theirs = state.events.filter((e) => !e.cancelled && [e.organizer, ...(e.guests || [])].some((p) => p && set.has(low(p.email))));
   for (const o of occurrences(now, addDays(now, 400), { hidden: true, events: theirs.filter((e) => e.repeat) })) if (!next.has(o.e.id)) next.set(o.e.id, o.start);
-  return theirs.map((e) => ({ e, start: e.repeat ? next.get(e.id) : e.end >= now ? e.start : undefined })).filter((x) => x.start !== undefined).sort((a, b) => a.start - b.start).slice(0, max);
+  const once = new Set(), first = ({ e }) => { const id = e.series || e.id, yes = !once.has(id); once.add(id); return yes; }; // a special repeat is an event for each day
+  return theirs.map((e) => ({ e, start: e.repeat ? next.get(e.id) : e.end >= now ? e.start : undefined })).filter((x) => x.start !== undefined).sort((a, b) => a.start - b.start).filter(first).slice(0, max);
 }
 
 // --- going elsewhere and changing things --------------------------------------------------------
 const go = (view, patch) => { if (location.hash.slice(1) !== view) location.hash = view; setUI({ view, drawer: false, ...patch }); };
 /** Mail from or to any of these addresses, as listed on the contact's page. */
-const findMail = (...emails) => go('mail', { query: emails.flatMap((x) => [`from:${x}`, `to:${x}`]).join(' OR '), loc: { account: 'all', folder: 'inbox' }, filter: 'all', thread: null, picked: [], reading: false });
+const findMail = (...emails) => go('mail', { query: mailQuery(emails), loc: { account: 'all', folder: 'inbox' }, filter: 'all', thread: null, picked: [], reading: false });
 const write = (people) => { const to = people.filter((p) => p.email); if (to.length) openCompose({ to }); else toast('No email address saved'); };
 const newEvent = (people) => openEventEditor({ guests: people.filter((p) => p.email).map((p) => ({ name: p.name || p.email, email: p.email, status: 'waiting' })) });
 const showContact = (id) => go('people', { contactId: id });
@@ -86,7 +128,7 @@ function ContactCard({ person, close }) {
   const then = (f) => () => { close(); f(); };
   const phone = c && phonesOf(c)[0];
   return html`
-    <div class="top"><${Avatar} person=${who} size=${52} /><div><h2>${nameOf(who)}</h2>${c && roleOf(c) ? html`<p>${roleOf(c)}</p>` : mine ? html`<p>This is you</p>` : !c && html`<p>Not in your contacts</p>`}</div></div>
+    <div class="top">${c ? html`<${Face} c=${c} size=${52} />` : html`<${Avatar} person=${who} size=${52} />`}<div><h2>${nameOf(who)}</h2>${c && roleOf(c) ? html`<p>${roleOf(c)}</p>` : mine ? html`<p>This is you</p>` : !c && html`<p>Not in your contacts</p>`}</div></div>
     <div class="facts">
       <div><${Icon} n="mail" size=${16} /><span class="clip" title=${person.email}>${person.email}</span><${IconBtn} n="copy" size=${15} label="Copy address" onClick=${() => copy(person.email)} /></div>
       ${phone && html`<div><${Icon} n="phone" size=${16} /><span class="clip">${phone.value}</span><${IconBtn} n="copy" size=${15} label="Copy phone number" onClick=${() => copy(phone.value)} /></div>`}
@@ -130,7 +172,7 @@ function ContactForm({ from, box, close }) {
     if (box.draft) return box.draft.f;
     const b = /^(\d{4}-)?(\d\d)-(\d\d)$/.exec(from.birthday || ''), row = (x) => ({ key: uid('w'), ...x });
     const emails = emailsOf(from).map(row), phones = phonesOf(from).map(row);
-    return { name: from.name || '', title: from.title || '', company: from.company || '', emails: emails.length ? emails : [row({ label: 'Work', value: '' })], phones: phones.length ? phones : [row({ label: 'Mobile', value: '' })], year: b?.[1] || '', month: b?.[2] || '', day: b?.[3] || '', address: from.address || '', notes: from.notes || '', favourite: !!from.favourite, groups: from.groups || [] };
+    return { name: from.name || '', title: from.title || '', company: from.company || '', emails: emails.length ? emails : [row({ label: 'Work', value: '' })], phones: phones.length ? phones : [row({ label: 'Mobile', value: '' })], year: b?.[1] || '', month: b?.[2] || '', day: b?.[3] || '', address: from.address || '', notes: from.notes || '', favourite: !!from.favourite, groups: from.groups || [], account: from.account && isSaved(from) ? from.account : isSaved(from) ? '' : firstBook() };
   });
   const [errors, setErrors] = useState({}), [group, setGroup] = useState(box.draft?.group || ''), ref = useRef(), focusRow = useRef(null), known = isSaved(from);
   keep(box, { f, group });
@@ -149,7 +191,7 @@ function ContactForm({ from, box, close }) {
     const first = Object.keys(bad)[0];
     if (first) return ref.current.querySelector(first === 'name' ? '#pc-name' : `#${first}`)?.focus();
     const typed = group.trim(), groups = typed ? [...new Set([...f.groups, allGroups.find((x) => low(x) === low(typed)) || typed])] : f.groups;
-    const data = { name: name || emails[0].value.split('@')[0], title: f.title.trim(), company: f.company.trim(), email: emails[0]?.value || '', emails, phones, birthday: f.month && f.day ? `${f.year}${f.month}-${f.day}` : '', address: f.address.trim(), notes: f.notes.trim(), favourite: f.favourite, groups };
+    const data = { name: name || emails[0].value.split('@')[0], title: f.title.trim(), company: f.company.trim(), email: emails[0]?.value || '', emails, phones, birthday: f.month && f.day ? `${f.year}${f.month}-${f.day}` : '', address: f.address.trim(), notes: f.notes.trim(), favourite: f.favourite, groups, ...(backend && { account: byId('accounts', f.account) ? f.account : null }) };
     box.saved = true;
     if (isSaved(from)) transact('Contact saved', (t) => t.set('contacts', from.id, data));
     else { // new, or deleted elsewhere in the meantime
@@ -172,12 +214,14 @@ function ContactForm({ from, box, close }) {
     })}
     <${Btn} kind="quiet" small icon="plus" cls="addrow" onClick=${() => { const key = uid('w'), used = f[kind].map((x) => x.label); focusRow.current = key; set({ [kind]: [...f[kind], { key, label: LABELS[kind].find((l) => !used.includes(l)) || 'Other', value: '' }] }); }}>Add ${what}<//>
   </div>`;
+  const settled = !!from.account && known, places = backend && !settled && books().length > 0 && [...books().map((a) => ({ v: a.id, label: a.email })), { v: '', label: 'This device only' }];
   const pad = (n) => String(n).padStart(2, '0'), max = f.month ? DAYS[f.month - 1] : 31;
   return html`<${DialogHead} title=${known ? 'Edit contact' : 'New contact'} onClose=${() => close()} />
   <form ref=${ref} onSubmit=${save} novalidate><div class="dbody">
-    <div class="who">${f.name.trim() || f.emails[0].value ? html`<${Avatar} person=${{ name: f.name, email: f.emails[0].value }} size=${56} />` : html`<span class="blank"><${Icon} n="user" size=${26} /></span>`}
+    <div class="who">${f.name.trim() || f.emails[0].value ? html`<${Face} c=${{ id: from.id, photo: known && from.photo, name: f.name, email: f.emails[0].value }} size=${56} />` : html`<span class="blank"><${Icon} n="user" size=${26} /></span>`}
       <${Field} label="Name" for="pc-name"><input id="pc-name" type="text" data-autofocus autocomplete="off" aria-invalid=${errors.name ? 'true' : undefined} ...${bind('name')} />${errors.name && html`<small class="err">${errors.name}</small>`}<//></div>
     <div class="two"><${Field} label="Role" for="pc-title"><input id="pc-title" type="text" autocomplete="off" ...${bind('title')} /><//><${Field} label="Company" for="pc-company"><input id="pc-company" type="text" autocomplete="off" ...${bind('company')} /><//></div>
+    ${places && html`<${Field} label="Save in" for="pc-home"><${Select} id="pc-home" value=${f.account} options=${places} onChange=${(account) => set({ account })} /><//>`}
     ${rows('emails', 'email', 'address')}
     ${rows('phones', 'tel', 'number')}
     <div class="field rows"><span class="lb">Birthday</span><div class="bday">
@@ -220,7 +264,7 @@ function GroupForm({ name, members, onSaved, box, close }) {
   <form onSubmit=${save} novalidate><div class="dbody">
     <${Field} label="Name" for="pg-name"><input id="pg-name" type="text" data-autofocus autocomplete="off" value=${text} onInput=${(e) => { setText(e.target.value); setError(''); }} /><//>
     <div class="field rows"><label class="lb" for="pg-find">People, ${ids.length} chosen</label><input id="pg-find" type="search" placeholder="Find a person" value=${q} onInput=${(e) => setQ(e.target.value)} />
-      <div class="choose scroll-y">${shown.map((c) => html`<label key=${c.id}><input type="checkbox" checked=${ids.includes(c.id)} onChange=${(e) => { setIds(e.target.checked ? [...ids, c.id] : ids.filter((x) => x !== c.id)); setError(''); }} /><${Avatar} person=${c} size=${28} /><span class="clip">${nameOf(c)}</span></label>`)}${!shown.length && html`<p>No match</p>`}</div>
+      <div class="choose scroll-y">${shown.map((c) => html`<label key=${c.id}><input type="checkbox" checked=${ids.includes(c.id)} onChange=${(e) => { setIds(e.target.checked ? [...ids, c.id] : ids.filter((x) => x !== c.id)); setError(''); }} /><${Face} c=${c} size=${28} /><span class="clip">${nameOf(c)}</span></label>`)}${!shown.length && html`<p>${state.contacts.length ? 'No match' : 'No contacts yet. Add a contact first.'}</p>`}</div>
     </div>
     ${error && html`<small class="err" role="alert">${error}</small>`}
   </div>
@@ -230,7 +274,7 @@ function GroupForm({ name, members, onSaved, box, close }) {
 // --- a contact's page ---------------------------------------------------------------------------
 function Detail({ c, onBack, onGroup, next }) {
   const emails = emailsOf(c), phones = phonesOf(c), all = emails.map((e) => e.value), who = asPerson(c), b = birthday(c);
-  const blocked = all.length > 0 && all.every(isBlocked), mail = recentMail(all), events = upcoming(all);
+  const looking = useOlderMail(all), blocked = all.length > 0 && all.every(isBlocked), mail = recentMail(all), events = upcoming(all);
   const line = (x, kind) => html`<li key=${x.value}>${kind === 'mail' ? html`<button type="button" class="lk" title=${`Write to ${x.value}`} onClick=${() => write([{ name: c.name, email: x.value }])}>${x.value.split('@')[0]}<wbr />${x.value.slice(x.value.split('@')[0].length)}</button>` : html`<span>${x.value}</span>`}${x.label && html`<small>${x.label}</small>`}<${IconBtn} n="copy" size=${15} label=${`Copy ${x.value}`} onClick=${() => copy(x.value)} /></li>`;
   const more = (e) => openMenu(e, [
     { label: blocked ? 'Unblock' : 'Block', icon: blocked ? 'check' : 'ban', disabled: !all.length, onClick: () => setBlocked(all, !blocked, nameOf(c)) },
@@ -243,7 +287,7 @@ function Detail({ c, onBack, onGroup, next }) {
       <${IconBtn} n="ellipsis" label="More" onClick=${more} />
     </div>
     <div class="body">
-      <header><${Avatar} person=${c} size=${76} /><div><h1>${nameOf(c)}</h1>${roleOf(c) && html`<p>${roleOf(c)}</p>`}</div></header>
+      <header><${Face} c=${c} size=${76} /><div><h1>${nameOf(c)}</h1>${roleOf(c) && html`<p>${roleOf(c)}</p>`}</div></header>
       <div class="acts">
         <${Btn} kind="send" icon="mail-plus" disabled=${!all.length} onClick=${() => write([who])}>New message<//>
         <${Btn} icon="calendar-plus" disabled=${!all.length} onClick=${() => newEvent([who])}>New event<//>
@@ -257,6 +301,7 @@ function Detail({ c, onBack, onGroup, next }) {
         ${c.address && html`<div><dt>Address</dt><dd class="pre">${c.address}</dd></div>`}
         ${c.groups?.length > 0 && html`<div><dt>Groups</dt><dd class="grs">${c.groups.map((g) => html`<button type="button" key=${g} class="people-chip" onClick=${() => onGroup(g)}>${g}</button>`)}</dd></div>`}
         ${c.notes && html`<div><dt>Notes</dt><dd class="pre">${c.notes}</dd></div>`}
+        ${backend && html`<div><dt>Saved in</dt><dd>${homeOf(c)}</dd></div>`}
         ${!emails.length && !phones.length && !b && !c.address && !c.notes && html`<div><dt></dt><dd><button type="button" class="lk" onClick=${() => openContactEditor(c)}>Add an address or phone number</button></dd></div>`}
       </dl>
       <section><h2>Coming up</h2>
@@ -267,7 +312,7 @@ function Detail({ c, onBack, onGroup, next }) {
       <section><h2>Recent mail${mail.length > 0 && html`<button type="button" class="lk" onClick=${() => findMail(...all)}>Show all</button>`}</h2>
         ${mail.length ? html`<ul class="lines">${mail.map((m) => html`<li key=${m.id}><button type="button" class=${m.unread ? 'unread' : ''} onClick=${() => revealMessage(m.id)}>
           <${Icon} n=${isMine(m.from.email) ? 'reply' : m.unread ? 'mail' : 'mail-open'} size=${16} /><span class="a clip">${m.subject || '(no subject)'}</span><span class="b clip">${isMine(m.from.email) ? 'You: ' : ''}${(plain(m.html) || m.preview || '').slice(0, 120)}</span><span class="d num">${fmtStamp(m.date)}</span></button></li>`)}</ul>`
-          : html`<p class="nil">No mail with ${nameOf(c).split(' ')[0]} yet.</p>`}
+          : html`<p class="nil">${looking ? 'Looking for mail' : `No mail with ${nameOf(c).split(' ')[0]} yet.`}</p>`}
       </section>
     </div>
   </article>`;
@@ -332,6 +377,7 @@ export function PeopleView() {
         <div class="h"><span>Groups</span><${IconBtn} n="plus" size=${16} label="New group" onClick=${() => openGroupEditor('', [], (n) => { pick(`g:${n}`); })} /></div>
         ${groups.map((g) => item(`g:${g}`, 'users', g, state.contacts.filter((c) => c.groups?.includes(g)).length, (e) => groupMenu(e, g)))}
         ${!groups.length && html`<p class="nil">No groups yet</p>`}
+        <${Trouble} what="contacts" />
       </nav>
     <//>
     ${!(phone && open) && html`<section class="book panel" aria-label=${title}>
@@ -354,13 +400,13 @@ export function PeopleView() {
               { label: 'New message', icon: 'mail-plus', disabled: !emailsOf(c).length, onClick: () => write([asPerson(c)]) }, { label: 'Edit', icon: 'pencil', onClick: () => openContactEditor(c) },
               { label: c.favourite ? 'Remove from Favourites' : 'Add to Favourites', icon: 'star', onClick: () => setFavourite(c, !c.favourite) }, { label: 'Select', icon: 'check', onClick: () => toggle(c.id) },
               '-', { label: 'Delete contact', icon: 'trash-2', danger: true, onClick: () => deleteContacts([c.id], nextOf(c.id)) }], { label: nameOf(c) }); }}>
-              <button type="button" class="pic" role="checkbox" aria-checked=${String(on)} aria-label=${`Select ${nameOf(c)}`} onClick=${() => toggle(c.id)}><${Avatar} person=${c} size=${36} /><i><${Icon} n="check" size=${15} /></i></button>
+              <button type="button" class="pic" role="checkbox" aria-checked=${String(on)} aria-label=${`Select ${nameOf(c)}`} onClick=${() => toggle(c.id)}><${Face} c=${c} size=${36} /><i><${Icon} n="check" size=${15} /></i></button>
               <button type="button" class="who" data-id=${c.id} aria-current=${open?.id === c.id ? 'true' : undefined} onKeyDown=${move} onClick=${() => (selecting || (phone && choosing) ? toggle(c.id) : setUI({ contactId: c.id }))}>
                 <span class="nm"><span class="clip">${nameOf(c)}</span>${c.favourite && html`<${Icon} n="star" size=${13} fill />`}</span>
                 <small class="clip">${scope === 'bday' ? `${birthday(c).text}, ${birthday(c).when}` : roleOf(c) || asPerson(c).email || phonesOf(c)[0]?.value || ''}</small></button>
             </li>`;
         })}
-        ${!list.length && html`<li><${Empty} title=${find ? 'No match' : scope === 'bday' ? 'No birthdays soon' : scope === 'fav' ? 'No favourites yet' : 'No contacts yet'} text=${find ? `Nobody here matches "${q.trim()}".` : scope === 'bday' ? `Nobody has a birthday in the next ${SOON} days.` : scope === 'fav' ? 'Star a contact to keep it here.' : 'Add the people you write to.'}>${find && scope !== 'all' && html`<${Btn} onClick=${() => setScope('all')}>Search all contacts<//>`}<//></li>`}
+        ${!list.length && html`<li><${Empty} title=${find ? 'No match' : scope === 'bday' ? 'No birthdays soon' : scope === 'fav' ? 'No favourites yet' : 'No contacts yet'} text=${find ? `Nobody here matches "${q.trim()}".` : scope === 'bday' ? `Nobody has a birthday in the next ${SOON} days.` : scope === 'fav' ? 'Star a contact to keep it here.' : 'Add the people you write to.'}>${find && scope !== 'all' && html`<${Btn} onClick=${() => setScope('all')}>Search all contacts<//>`}${backend && !state.contacts.length && html`<${Btn} icon="user-plus" onClick=${() => openContactEditor()}>New contact<//>`}<//></li>`}
       </ul>
     </section>`}
     ${open ? html`<${Detail} key=${open.id} c=${open} onBack=${phone && (() => setUI({ contactId: null }))} next=${nextOf(open.id)} onGroup=${(g) => pick(`g:${g}`)} />` : !phone && html`<div class="person panel"></div>`}

@@ -1,6 +1,8 @@
 // Preferences: one dialog with a section list, plus the rule and template editors.
 import { html, useState, useEffect, useLayoutEffect, useRef, Icon, IconBtn, Btn, ProviderMark, Switch, Segmented, Select, Field, DialogHead, openDialog, openMenu, openPopover, promptDialog, toast, useMedia, PHONE, cx } from '../lib/ui.js';
 import { state, ui, setUI, setSettings, transact, uid, byId, accountOf, useApp } from '../store.js';
+import { backend, platform, shell } from '../backend.js';
+import { ask } from '../live.js';
 import { addFolder, emptyFolder, goTo, pruneRules, runRule } from '../actions.js';
 import { ROLES, customFolders } from '../select.js';
 import { FIELDS, OPS, ACTIONS, ruleMatches } from '../rules.js';
@@ -8,7 +10,8 @@ import { plain } from '../search.js';
 import { cleanHtml, holdRemote } from '../lib/mailbody.js';
 import { providerById } from '../data/providers.js';
 import { DAY, startOfDay, toDateInput, toTimeInput, fromInputs, fmtWhen, fmtTime } from '../lib/dates.js';
-import { openAddAccount, removeAccount, connection, serverLine, Swatches, COLORS, RANGES } from './accounts.js';
+import { openAddAccount, openServers, openSignInAgain, removeAccount, connection, serverLine, useRequest, Busy, Swatches, Trouble, COLORS, RANGES } from './accounts.js';
+import { DAV, signInName } from './connect.js';
 import { openShortcuts } from './keys.js';
 
 const SECTIONS = [
@@ -22,6 +25,7 @@ const SECTIONS = [
   { id: 'junk', name: 'Junk and blocked', icon: 'ban' },
   { id: 'calendar', name: 'Calendar', icon: 'calendar-days' },
   { id: 'keys', name: 'Keyboard', icon: 'keyboard' },
+  ...(backend ? [{ id: 'device', name: 'This device', icon: platform === 'android' ? 'smartphone' : 'monitor' }, { id: 'about', name: 'About', icon: 'info' }] : []),
 ];
 // What the search box looks through: section, row id, label, other words people may type.
 const INDEX = [
@@ -50,6 +54,12 @@ const INDEX = [
   ['calendar', 'week', 'First day of the week', 'week start monday sunday'],
   ['calendar', 'hours', 'Working hours', 'day start end'],
   ['keys', 'keys', 'Keyboard shortcuts', 'outlook gmail hotkeys'],
+  ...(!backend ? [] : [
+    ['accounts', 'list', 'Password and servers', 'imap smtp sign in again change sync calendar contacts'],
+    ...(platform === 'android' ? [['device', 'notices', 'Notifications from Android', 'permission allow alerts'], ['device', 'battery', 'New mail while the app is closed', 'background battery saving late autostart'], ['device', 'links', 'Mail addresses in other apps', 'default mailto links']]
+      : [['device', 'tray', 'Keep running when the window is closed', 'notification area tray background close quit'], ['device', 'login', 'Start with Windows', 'autostart sign in boot'], ['device', 'default', 'Default mail app', 'mailto links windows']]),
+    ['about', 'version', 'Version', 'number build'], ['about', 'stored', 'What is stored where', 'privacy data files password encrypted folder'], ['about', 'licences', 'Licences', 'open source software'],
+  ]),
 ];
 
 // --- parts ----------------------------------------------------------------------------------------
@@ -57,6 +67,19 @@ const INDEX = [
 const Row = ({ id, label, hint, children, stack, ...r }) => html`<div class=${cx('set-row', stack && 'stack')} data-row=${id}><div class="lbl">${r.for ? html`<label for=${r.for}>${label}</label>` : html`<span>${label}</span>`}${hint && html`<small>${hint}</small>`}</div>${children}</div>`;
 const Group = ({ title, children, action }) => html`<section class="grp">${title && html`<header><h4>${title}</h4>${action}</header>`}${children}</section>`;
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** What the window around the page may do and is set to: shell.shell.get(), asked again when the person comes back from the system's settings. */
+function useDevice() {
+  const [now, set] = useState(null);
+  useEffect(() => {
+    const s = shell?.shell;
+    if (!s?.get) return;
+    let here = true;
+    const look = () => s.get().then((x) => { if (here && x) set(x); }, () => {}), off = s.on?.('settings', look);
+    look(); addEventListener('focus', look);
+    return () => { here = false; off?.(); removeEventListener('focus', look); };
+  }, []);
+  return [now, async (patch) => { const x = await shell.shell.set(patch); if (x) set(x); }];
+}
 const quietSet = (label, collection, id, patch) => transact(label, (t) => t.set(collection, id, patch), { quiet: true });
 
 /** Move an item one place up or down. */
@@ -151,13 +174,13 @@ function NameInput({ value, onSave, check, label, id, cls }) {
 }
 
 // --- general, mail, writing -------------------------------------------------------------------------
-function General() {
-  const s = state.settings;
+function General({ go }) {
+  const s = state.settings, [device] = useDevice(), held = platform === 'android' && ['ask', 'off'].includes(device?.notifications);
   return html`
     <${Row} id="look" label="Look"><${Segmented} label="Look" value=${s.look ?? 'dark'} onChange=${(look) => setSettings({ look })} options=${[{ v: 'dark', label: 'Aurora night', icon: 'moon' }, { v: 'light', label: 'Aurora day', icon: 'sun' }, { v: 'system', label: 'Match device', icon: 'monitor' }]} /><//>
     <${Row} id="density" label="Message list spacing"><${Segmented} label="Message list spacing" value=${s.density ?? 'cosy'} onChange=${(density) => setSettings({ density })} options=${[{ v: 'compact', label: 'Compact' }, { v: 'cosy', label: 'Cosy' }, { v: 'roomy', label: 'Roomy' }]} /><//>
     <${Row} id="preview" label="Lines of preview text" hint="Shown under the subject in the message list."><${Segmented} label="Lines of preview text" value=${s.previewLines ?? 1} onChange=${(previewLines) => setSettings({ previewLines })} options=${[{ v: 0, label: 'None' }, { v: 1, label: '1' }, { v: 2, label: '2' }, { v: 3, label: '3' }]} /><//>
-    <${Row} id="notify" for="set-notify" label="Notify me about new mail"><${Switch} id="set-notify" label="Notify me about new mail" on=${s.notifications ?? true} onChange=${(notifications) => setSettings({ notifications })} /><//>
+    <${Row} id="notify" for="set-notify" label="Notify me about new mail" hint=${held && (s.notifications ?? true) ? html`Android does not let Aerogram show notifications. <button type="button" class="link" onClick=${() => go('device', 'notices')}>Change that</button>` : null}><${Switch} id="set-notify" label="Notify me about new mail" on=${s.notifications ?? true} onChange=${(notifications) => setSettings({ notifications })} /><//>
     <${Row} id="after" label="After moving or deleting" hint="On a phone the app always returns to the list."><${Segmented} label="After moving or deleting" value=${s.afterMove ?? 'next'} onChange=${(afterMove) => setSettings({ afterMove })} options=${[{ v: 'next', label: 'Open the next' }, { v: 'list', label: 'Return to list' }]} /><//>`;
 }
 
@@ -213,6 +236,16 @@ function Writing({ go }) {
 const NOREPLY = { on: false, start: null, end: null, message: '' };
 const awayState = (r) => (!r.on ? '' : r.start && Date.now() < r.start ? `Starts ${fmtWhen(r.start)}` : r.end && Date.now() > r.end ? `Ended ${fmtWhen(r.end)}` : r.end ? `On until ${fmtWhen(r.end)}` : 'On until you switch it off');
 
+/** Apps: how an account is doing, with what helps when it is not well. */
+function State({ acc, always }) {
+  const away = navigator.onLine === false && ui.status[acc.id]?.state !== 'signin', s = away ? { state: 'offline', text: 'You are offline. Aerogram checks again when there is a connection.' } : ui.status[acc.id] || { state: 'idle' };
+  const bad = ['signin', 'offline', 'error'].includes(s.state), busy = s.state === 'syncing';
+  if (!backend || (!bad && !always)) return null;
+  const check = async () => { if ((await ask('sync', { account: acc.id }))?.ok) toast(`${acc.email} is up to date`, { icon: 'check', ms: 3000 }); };
+  return html`<div class=${cx('state', bad && 'bad', busy && 'now')} role="status"><${Icon} n=${bad ? 'triangle-alert' : busy ? 'refresh-cw' : 'circle-check'} /><span>${bad ? s.text : busy ? `${s.text || 'Checking for mail'}${s.progress != null ? `, ${Math.round(s.progress * 100)} %` : ''}` : 'Up to date'}</span>
+    ${s.state === 'signin' ? html`<${Btn} small kind="solid" onClick=${() => openSignInAgain(acc.id)}>Sign in again<//>` : !away && html`<${Btn} small disabled=${busy} onClick=${check}>Check now<//>`}</div>`;
+}
+
 function Accounts({ sub, open }) {
   const acc = sub && byId('accounts', sub);
   if (acc) return html`<${Account} acc=${acc} key=${acc.id} open=${open} />`;
@@ -220,13 +253,47 @@ function Accounts({ sub, open }) {
   return html`
     <ul class="list" data-row="list">${list.map((a, i) => html`<li key=${a.id} class="acc">
       <button type="button" class="main" onClick=${() => open(a.id)}><${ProviderMark} account=${a} size=${32} />
-        <span><b>${a.label}</b><small class="clip">${a.email}</small><small>${[connection(a), a.id === def && 'used for new mail', a.autoReply?.on && 'automatic replies on'].filter(Boolean).join(', ')}</small></span></button>
-      <${IconBtn} n="arrow-up" label=${`Move ${a.label} up`} disabled=${i === 0} onClick=${() => shift('accounts', a.id, -1)} />
-      <${IconBtn} n="arrow-down" label=${`Move ${a.label} down`} disabled=${i === list.length - 1} onClick=${() => shift('accounts', a.id, 1)} />
+        <span><b>${a.label}</b><small class="clip">${a.email}</small><small>${[connection(a), a.id === def && 'used for new mail', a.autoReply?.on && 'automatic replies on', a.notifications === false && 'no notifications'].filter(Boolean).join(', ')}</small></span></button>
+      ${list.length > 1 && html`<${IconBtn} n="arrow-up" label=${`Move ${a.label} up`} disabled=${i === 0} onClick=${() => shift('accounts', a.id, -1)} />
+      <${IconBtn} n="arrow-down" label=${`Move ${a.label} down`} disabled=${i === list.length - 1} onClick=${() => shift('accounts', a.id, 1)} />`}
       <${IconBtn} n="chevron-right" label=${`Open ${a.label}`} onClick=${() => open(a.id)} />
+      <${State} acc=${a} />
     </li>`)}</ul>
     <div class="bar-row"><${Btn} icon="plus" onClick=${() => openAddAccount()}>Add account<//></div>
     <${DefaultAccount} id="set-default" row="default" />`;
+}
+
+// The engine answers itself, for every kind of account (engine/src/arrivals.js).
+const AWAY = platform === 'android' ? 'Aerogram sends the replies itself when it looks for new mail, also in the background, so they can be some time late. Nobody gets more than one in four days, and newsletters get none.'
+  : 'Aerogram sends the replies itself, so they go out only while this computer is on and Aerogram runs. The notification area is enough. Nobody gets more than one in four days, and newsletters get none.';
+
+/** Apps: how much is fetched, and the calendar and contacts of an account. Each change is tried by the engine before it counts. */
+function Syncing({ acc, place }) {
+  const { busy, error, run, drop } = useRequest(), [trouble, setTrouble] = useState([]), [web, setWeb] = useState(false), who = signInName(acc.provider);
+  useEffect(() => { let here = true; backend.call('calendarTrouble').then((l) => { if (here) setTrouble(l.filter((x) => x.account === acc.id)); }, () => {}); return () => { here = false; }; }, [acc.id, ui.status[acc.id]?.state]);
+  const change = (what, sync, more) => run(what, async () => {
+    const { needs = [] } = await backend.call('updateAccount', { id: acc.id, sync, ...more });
+    if (!needs.length) return true;
+    setWeb(true);
+    try {
+      const got = await backend.call('allow', { id: acc.id, ...Object.fromEntries(DAV.map((k) => [k, needs.includes(k)])) }), no = needs.filter((k) => !got[k]);
+      if (no.length) throw Object.assign(new Error(`You did not allow this at ${who}. Switch it on again and leave the box ticked.`), { code: 'refused' });
+    } finally { setWeb(false); }
+    return true;
+  });
+  const address = async (k) => {
+    const url = await promptDialog({ title: k === 'calendar' ? 'Calendar address' : 'Contacts address', label: k === 'calendar' ? 'Address of the calendar (CalDAV)' : 'Address of the address book (CardDAV)', placeholder: 'https://', ok: 'Connect' });
+    if (url) change(k, { [k]: true }, { dav: { [k]: url } });
+  };
+  const never = acc.provider === 'gmail' && acc.signIn === 'password', own = ['imap', 'exchange'].includes(acc.provider);
+  const line = (k, name) => { const t = trouble.find((x) => x.what === k), on = busy === k ? !acc.sync[k] : acc.sync[k]; return html`
+    <${Row} for=${`acc-${k}`} label=${name} hint=${never ? `Google opens it only to its own sign-in, not to an app password.` : acc.sync[k] && t ? html`<span class="err">${t.message}</span>` : null}>${never ? html`<span class="set-is">Not possible</span>` : html`<${Switch} id=${`acc-${k}`} label=${`Sync ${name.toLowerCase()}`} on=${on} onChange=${(v) => { if (!busy) change(k, { [k]: v }); }} />`}<//>
+    ${busy === k && web && html`<div class="ask"><${Busy}>Waiting for ${who}. Answer there, then come back here.<//><${Btn} small onClick=${() => { backend.call('cancelSignIn').catch(() => {}); drop(); }}>Stop waiting<//></div>`}
+    ${error?.on === k && html`<${Trouble} e=${error}>${own && error.code === 'unsupported' && html`<div><${Btn} small onClick=${() => address(k)}>Enter its address<//></div>`}<//>`}`; };
+  return html`<${Group} title="What to sync">
+    <${Row} id="range" for="acc-range" label="Mail to fetch in advance" hint=${`Older mail stays at ${own ? acc.email.split('@')[1] : place} and is fetched when you scroll to it or search for it.`}><${Select} id="acc-range" value=${acc.sync.range} disabled=${busy === 'range'} options=${RANGES} onChange=${(range) => change('range', { range })} /><//>
+    ${error?.on === 'range' && html`<${Trouble} e=${error} />`}
+    ${line('calendar', 'Calendar')}${line('contacts', 'Contacts')}<//>`;
 }
 
 function Account({ acc, open }) {
@@ -250,23 +317,28 @@ function Account({ acc, open }) {
   const dateTime = (key, name) => html`<div class="field"><label for=${`re-${key}`}>${name}</label><div class="pair"><input id=${`re-${key}`} type="date" value=${toDateInput(r[key])} onChange=${(e) => when(key, e.target.value, toTimeInput(r[key]))} /><input type="time" aria-label=${`${name}, time`} value=${toTimeInput(r[key])} onChange=${(e) => when(key, toDateInput(r[key]), e.target.value)} /></div></div>`;
   return html`
     <div class="who"><${ProviderMark} account=${acc} size=${36} /><div><b class="clip">${acc.email}</b><small>${p.name}</small></div></div>
+    <${State} acc=${acc} always />
     <${Row} for="acc-label" label="Account name" hint="Shown in the folder list."><${NameInput} id="acc-label" value=${acc.label} onSave=${(label) => set('Account renamed', { label })} /><//>
     <${Row} for="acc-name" label="Your name" hint="Shown to the people you write to."><${NameInput} id="acc-name" value=${acc.name} onSave=${(name) => set('Name changed', { name })} /><//>
     <${Row} label="Colour" stack><${Swatches} label="Account colour" value=${acc.color} taken=${used} onChange=${(color) => set('Colour changed', { color })} /><//>
+    <${Row} for="acc-notify" label="Notify me about new mail" hint=${(state.settings.notifications ?? true) ? null : 'Notifications are switched off for all accounts, under General.'}><${Switch} id="acc-notify" label=${`Notify me about new mail in ${acc.label}`} on=${acc.notifications ?? true} onChange=${(notifications) => set(notifications ? 'Notifications on' : 'Notifications off', { notifications })} /><//>
     <${Row} label="Account for new mail">${isDefault ? html`<span class="set-is"><${Icon} n="check" size=${16} />New mail goes from here</span>` : html`<${Btn} onClick=${() => setSettings({ defaultAccount: acc.id })}>Use for new mail<//>`}<//>
     <${Group} title="Signature"><${RichText} label=${`Signature for ${acc.label}`} placeholder="Added below every new message from this account" value=${acc.signature || ''} onChange=${(signature) => set(null, { signature })} /><//>
     <${Group} title="Automatic replies">
       <${Row} for="acc-away" label="Reply to people who write to me" hint=${awayState(r)}><${Switch} id="acc-away" label="Automatic replies" on=${r.on} onChange=${toggleReply} /><//>
       ${r.on && html`<label class="tick"><input type="checkbox" checked=${dated} onChange=${(e) => setReply(e.target.checked ? { start: startOfDay(), end: startOfDay() + 7 * DAY + 17 * 36e5 } : { start: null, end: null })} />Only between two dates</label>
         ${dated && html`<div class="dates">${dateTime('start', 'From')}${dateTime('end', 'Until')}${late && html`<p class="err" role="alert">The end has to be after the start, or nobody gets a reply.</p>`}</div>`}
-        <${RichText} label="Text of the automatic reply" placeholder="Write what people should know while you are away" value=${r.message} onChange=${(message) => setReply({ message })} />`}
+        <${RichText} label="Text of the automatic reply" placeholder="Write what people should know while you are away" value=${r.message} onChange=${(message) => setReply({ message })} />
+        ${backend && html`<p class="mute">${AWAY}</p>`}`}
     <//>
+    ${backend && html`<${Syncing} acc=${acc} place=${p.name} />`}
     <${Group} title="Connection">
       <dl class="facts"><dt>Connected with</dt><dd>${connection(acc)}</dd>
         ${servers ? html`<dt>Incoming</dt><dd>${serverLine(servers.imap)}</dd><dt>Outgoing</dt><dd>${serverLine(servers.smtp)}</dd>` : html`<dt>Sign-in</dt><dd>On the provider's own page</dd>`}
-        ${acc.sync && html`<dt>Mail kept here</dt><dd>${RANGES.find((x) => x.v === acc.sync.range)?.label}</dd>`}</dl>
+        ${acc.sync && !backend && html`<dt>Mail kept here</dt><dd>${RANGES.find((x) => x.v === acc.sync.range)?.label}</dd>`}</dl>
+      ${backend && html`<div class="btns">${acc.signIn === 'password' ? html`<${Btn} onClick=${() => openSignInAgain(acc.id, { fresh: true })}>Enter a new password<//>${acc.servers && html`<${Btn} onClick=${() => openServers(acc.id)}>Change the mail servers<//>`}` : html`<${Btn} onClick=${() => openSignInAgain(acc.id)}>Sign in again<//>`}</div>`}
     <//>
-    <${Row} label="Remove from this app" hint=${state.accounts.length > 1 ? `Its mail, calendars and events leave this app and stay at ${p.name}.` : 'This is the only account. Add another one before removing it.'}><${Btn} icon="trash-2" disabled=${state.accounts.length < 2} onClick=${async () => { if (await removeAccount(acc.id)) open(null); }}>Remove account<//><//>`;
+    <${Row} label="Remove from this app" hint=${backend || state.accounts.length > 1 ? `Its mail, calendars and events leave this app and stay at ${backend && ['imap', 'exchange'].includes(p.id) ? acc.email.split('@')[1] : p.name}.` : 'This is the only account. Add another one before removing it.'}><${Btn} icon="trash-2" disabled=${!backend && state.accounts.length < 2} onClick=${async () => { if (await removeAccount(acc.id)) open(null); }}>Remove account<//><//>`;
 }
 
 // --- categories -------------------------------------------------------------------------------------
@@ -293,7 +365,7 @@ function Categories() {
     ${state.categories.length ? html`<ul class="list" data-row="cats">${state.categories.map((c) => { const n = state.messages.filter((m) => m.categories?.includes(c.id)).length; return html`<li key=${c.id} class="cat">
       <button type="button" class="swatch" style=${{ background: c.color }} aria-label=${`Colour of ${c.name}`} title="Change colour" onClick=${(e) => colourPop(e, c.color, (color) => quietSet('Colour changed', 'categories', c.id, { color }))}></button>
       <${NameInput} label=${`Name of ${c.name}`} value=${c.name} check=${(v) => clash(v, c.id)} onSave=${(v) => quietSet('Category renamed', 'categories', c.id, { name: v })} />
-      <small class="num">${n ? count(n, 'message') : 'Not used'}</small>
+      ${!backend && html`<small class="num">${n ? count(n, 'message') : 'Not used'}</small>`}
       <${IconBtn} n="trash-2" label=${`Delete ${c.name}`} onClick=${() => remove(c)} /></li>`; })}</ul>` : html`<p class="none">No categories yet. Add one below, then give it to messages from the message list.</p>`}
     <form class="addline" onSubmit=${add} novalidate>
       <button type="button" class="swatch" style=${{ background: color || free }} aria-label="Colour of the new category" title="Choose a colour" onClick=${(e) => colourPop(e, color || free, setColor)}></button>
@@ -367,9 +439,10 @@ function RuleEditor({ start, box, close }) {
     const at = r.when.findIndex(blank);
     if (at >= 0) { setTried(true); form.current.querySelectorAll('.cond')[at].querySelector('.val input, .val select')?.focus(); return; }
     const rule = { ...r, then: r.then.map(filled), name: r.name.trim() || suggestion(r), when: r.when.map((c) => ({ ...c, value: typeof c.value === 'string' ? c.value.trim() : c.value })) };
-    transact(exists ? 'Rule saved' : 'Rule created', (t) => (exists ? t.set('rules', rule.id, rule) : t.add('rules', rule)), { quiet: also && hits > 0 });
+    const run = also && (hits > 0 || !!backend);
+    transact(exists ? 'Rule saved' : 'Rule created', (t) => (exists ? t.set('rules', rule.id, rule) : t.add('rules', rule)), { quiet: run });
     close(true);
-    if (also && hits > 0) runRule(rule);
+    if (run) runRule(rule);
   };
   const actions = ACTIONS.filter((a) => a.id !== 'category' || state.categories.length);
   return html`<${DialogHead} title=${exists ? 'Edit rule' : 'New rule'} onClose=${() => close()} />
@@ -396,8 +469,8 @@ function RuleEditor({ start, box, close }) {
         <div><${Btn} small icon="plus" onClick=${() => patch({ then: [...r.then, filled({ do: actions.find((x) => !r.then.some((y) => y.do === x.id))?.id || 'flag' })] })}>Add action<//></div>
       </section>
       <label class="tick"><input type="checkbox" checked=${r.stop} onChange=${(e) => patch({ stop: e.target.checked })} />Skip later rules when this one applies</label>
-      <div class="match"><p aria-live="polite"><${Icon} n=${hits ? 'mail-check' : 'mail'} /><span>Matches ${count(hits, 'message')} in your inbox</span></p>
-        ${hits > 0 && html`<label class="tick"><input type="checkbox" checked=${also} onChange=${(e) => setAlso(e.target.checked)} />Run it on ${hits === 1 ? 'that message' : 'those messages'} now</label>`}</div>
+      ${backend ? html`<div class="match"><label class="tick"><input type="checkbox" checked=${also} onChange=${(e) => setAlso(e.target.checked)} />Run it now on the mail that is already in the inbox</label></div>` : html`<div class="match"><p aria-live="polite"><${Icon} n=${hits ? 'mail-check' : 'mail'} /><span>Matches ${count(hits, 'message')} in your inbox</span></p>
+        ${hits > 0 && html`<label class="tick"><input type="checkbox" checked=${also} onChange=${(e) => setAlso(e.target.checked)} />Run it on ${hits === 1 ? 'that message' : 'those messages'} now</label>`}</div>`}
     </div>
     <footer class="dfoot"><${Btn} onClick=${() => close()}>Cancel<//><${Btn} kind="solid" type="submit">${exists ? 'Save rule' : 'Create rule'}<//></footer>
   </form>`;
@@ -415,7 +488,8 @@ function suggestion(r) {
 export const openRuleEditor = (partialRule) => { openKept(RuleEditor, partialRule, 'Rule', { label: partialRule?.id && byId('rules', partialRule.id) ? 'Edit rule' : 'New rule', width: 680, cls: 'set set-rule' }); };
 
 function Rules() {
-  const list = state.rules;
+  const list = state.rules, [running, setRunning] = useState(null);
+  const run = async (r) => { setRunning(r.id); try { await runRule(r); } finally { setRunning(null); } };
   const more = (e, r, i) => openMenu(e, [
     { label: 'Edit', icon: 'pencil', onClick: () => openRuleEditor(r) },
     { label: 'Copy', icon: 'copy', onClick: () => openRuleEditor({ ...r, id: undefined, name: `${r.name} (copy)` }) },
@@ -429,7 +503,7 @@ function Rules() {
     ${list.length ? html`<ul class="list" data-row="rules">${list.map((r, i) => html`<li key=${r.id} class=${cx('rule', !r.on && 'off')}>
       <${Switch} label=${`Use rule ${r.name}`} on=${r.on} onChange=${(on) => quietSet(on ? 'Rule switched on' : 'Rule switched off', 'rules', r.id, { on })} />
       <div class="txt"><b>${r.name}</b><p>${ruleText(r)}</p></div>
-      <${Btn} small onClick=${() => runRule(r)}>Run now<//>
+      <${Btn} small disabled=${!!running} onClick=${() => run(r)}>${backend && running === r.id ? 'Running' : 'Run now'}<//>
       <${IconBtn} n="pencil" label=${`Edit ${r.name}`} onClick=${() => openRuleEditor(r)} />
       <${IconBtn} n="ellipsis" label=${`More for ${r.name}`} onClick=${(e) => more(e, r, i)} /></li>`)}</ul>` : html`<p class="none">No rules yet. A rule can move receipts to a folder, flag mail from your boss or keep newsletters out of the way.</p>`}
     <div class="bar-row"><${Btn} icon="plus" onClick=${() => openRuleEditor()}>New rule<//></div>`;
@@ -467,7 +541,9 @@ function Templates() {
 // --- junk, calendar, keyboard ----------------------------------------------------------------------
 function Junk() {
   const [v, setV] = useState(''), [bad, setBad] = useState(''), input = useRef();
-  const junk = state.messages.filter((m) => m.folder === 'junk').length;
+  const [emptying, setEmptying] = useState(false), loaded = state.messages.filter((m) => m.folder === 'junk').length;
+  const junk = backend ? Math.max(loaded, state.accounts.reduce((n, a) => n + (state.counts?.[a.id]?.junk?.total || 0), 0)) : loaded; // the apps have only the newest mail here
+  const empty = async () => { setEmptying(true); try { await emptyFolder({ account: 'all', folder: 'junk' }); } finally { setEmptying(false); } };
   const add = (e) => {
     e.preventDefault();
     const email = v.trim().toLowerCase(), why = !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? 'Enter a full address, such as offers@shop.example.' : state.blocked.some((b) => b.id === email) ? `${email} is already blocked.` : state.accounts.some((a) => a.email.toLowerCase() === email) ? 'This is one of your own addresses.' : '';
@@ -477,7 +553,7 @@ function Junk() {
     setV('');
   };
   return html`
-    <${Row} id="junkbox" label="Junk folder" hint=${junk ? count(junk, 'message') : 'Empty'}><${Btn} disabled=${!junk} onClick=${() => emptyFolder({ account: 'all', folder: 'junk' })}>Empty Junk<//><//>
+    <${Row} id="junkbox" label="Junk folder" hint=${junk ? count(junk, 'message') : 'Empty'}><${Btn} disabled=${!junk || emptying} onClick=${empty}>Empty Junk<//><//>
     <${Group} title="Blocked senders">
       <p class="lead">Mail from these addresses goes straight to Junk.</p>
       <form class="addline" data-row="blocked" onSubmit=${add} novalidate>
@@ -501,19 +577,62 @@ function Keys() {
     <${Row} label="All shortcuts" hint="You can also press ? anywhere outside a text field."><${Btn} icon="keyboard" onClick=${() => openShortcuts()}>Show shortcuts<//><//>`;
 }
 
+// --- the apps: this device, about -------------------------------------------------------------------
+const BACKGROUND = {
+  free: 'Aerogram looks for new mail about every 15 minutes, also while it is closed.',
+  saving: 'Aerogram looks for new mail about every 15 minutes, also while it is closed. To save battery, Android may let it wait longer, most of all at night.',
+  blocked: 'This phone stops Aerogram while it is closed. New mail, reminders and scheduled messages come only when you open it. Open the settings, tap Battery and choose Optimized or Unrestricted. Some phones also have a switch called Autostart there.',
+};
+function Device() {
+  const [d, set] = useDevice(), [asked, setAsked] = useState(null), s = shell.shell;
+  if (!d) return html`<${Busy}>One moment<//>`;
+  if (platform !== 'android') return html`
+    <${Row} id="tray" for="dev-tray" label="Keep running when the window is closed" hint="Aerogram then sits in the notification area next to the clock. New mail, reminders and scheduled messages go on. Without this, they wait until you open it again."><${Switch} id="dev-tray" label="Keep running when the window is closed" on=${d.tray} onChange=${(tray) => set({ tray })} /><//>
+    <${Row} id="login" for="dev-login" label="Start with Windows" hint="Aerogram starts in the notification area when you sign in to Windows, without opening its window."><${Switch} id="dev-login" label="Start with Windows" on=${d.startWithWindows} onChange=${(startWithWindows) => set({ startWithWindows })} /><//>
+    <${Row} id="default" label="Default mail app" hint=${d.defaultMail ? 'Mail addresses you click in other programs open here.' : 'Then mail addresses you click in other programs open here. Windows asks you to choose on its own page.'}>${d.defaultMail ? html`<span class="set-is"><${Icon} n="check" size=${16} />Aerogram</span>` : html`<${Btn} onClick=${() => set({ defaultMail: true })}>Choose in Windows<//>`}<//>`;
+  const notices = asked || d.notifications;
+  return html`
+    <${Row} id="notices" label="Notifications" hint=${notices === 'on' ? 'Android lets Aerogram show new mail and reminders.' : 'Android does not let Aerogram show anything, so you hear about new mail and reminders only in the app.'}>${notices === 'on' ? html`<${Btn} onClick=${() => s.openPage('notifications')}>Sound and more<//>` : html`<${Btn} kind="solid" onClick=${async () => setAsked(await s.askNotifications())}>Allow<//>`}<//>
+    <${Row} id="battery" label="New mail while the app is closed" hint=${BACKGROUND[d.background] || BACKGROUND.saving}><${Btn} kind=${d.background === 'blocked' ? 'solid' : 'line'} onClick=${() => s.openPage('battery')}>Open settings<//><//>
+    <${Row} id="links" label="Mail addresses in other apps" hint="When you tap one, Android asks which app to use. Its settings show what you chose before."><${Btn} onClick=${() => s.openPage('links')}>Open settings<//><//>`;
+}
+
+const STORED = platform === 'android' ? [
+  ['Mail, contacts, calendars', 'In the private storage of the app on this phone. Other apps cannot read it, and it is not part of any backup: after a change of phone it is fetched from your providers again.'],
+  ['Passwords and sign-ins', 'In the same place, encrypted with a key that the phone keeps for this app alone.'],
+] : [
+  ['Mail, contacts, calendars', 'On this computer, in the folder AppData\\Roaming\\Aerogram of your Windows account. These files are not encrypted by Aerogram, so whoever uses your Windows account can read them.'],
+  ['Passwords and sign-ins', 'In the same folder, encrypted by Windows for your Windows account.'],
+];
+const WHERE = [...STORED,
+  ['Only here', 'Rules, categories, templates, signatures, snoozed and pinned mail, and all settings. They are not copied to your other devices.'],
+  ['Mail on its way', 'It travels encrypted and directly between this device and your mail providers. No other server sees it.'],
+  ['Adding an account', 'To find the servers, Aerogram asks the domain behind the @ and a public list by Mozilla. They learn the domain, not your address.'],
+];
+function About() {
+  const [list, setList] = useState(null), [d] = useDevice();
+  const show = (e) => { if (e.currentTarget.open && !list) import('../data/licences.js').then((m) => setList(m.LICENCES.filter((x) => !x.on || x.on === platform)), () => setList([])); };
+  return html`
+    <${Row} id="version" label=${`Aerogram ${state.version && state.version !== 'live' ? state.version : ''}`} hint=${platform === 'android' ? `For Android${d?.webview ? `, with WebView ${d.webview}` : ''}` : 'For Windows'}><//>
+    <${Group} title="What is stored where"><dl class="where" data-row="stored">${WHERE.map(([k, v]) => html`<div key=${k}><dt>${k}</dt><dd>${v}</dd></div>`)}</dl><//>
+    <${Group} title="Licences"><p class="mute">Aerogram uses free software by other people. Thank you.</p>
+      <details data-row="licences" onToggle=${show}><summary>Show the programs and their licences</summary>
+        ${!list ? html`<${Busy}>One moment<//>` : html`<ul class="lic">${list.map((x) => html`<li key=${x.name}><details><summary>${x.name}<small>${[x.use, x.licence].join(', ')}</small></summary><pre>${x.text}</pre></details></li>`)}</ul>`}</details><//>`;
+}
+
 // --- the dialog ------------------------------------------------------------------------------------
-const PAGES = { general: General, mail: MailSection, accounts: Accounts, compose: Writing, categories: Categories, rules: Rules, templates: Templates, junk: Junk, calendar: CalendarSection, keys: Keys };
+const PAGES = { general: General, mail: MailSection, accounts: Accounts, compose: Writing, categories: Categories, rules: Rules, templates: Templates, junk: Junk, calendar: CalendarSection, keys: Keys, device: Device, about: About };
 let jump = null; // set while Preferences is open, so a second request moves to the section instead of stacking dialogs
 
-function Preferences({ start, close }) {
+function Preferences({ start, account, close }) {
   useApp();
   const phone = useMedia(PHONE);
-  const [at, setAt] = useState({ section: start || null, sub: null, row: null }), [q, setQ] = useState('');
+  const [at, setAt] = useState({ section: start || null, sub: account || null, row: null }), [q, setQ] = useState('');
   const page = useRef(), nav = useRef(), title = useRef(), first = useRef(true);
   const section = SECTIONS.find((s) => s.id === at.section) || (phone ? null : SECTIONS[0]);
   const go = (id, row = null, sub = null) => setAt({ section: id, sub, row });
   const acc = section?.id === 'accounts' && at.sub ? byId('accounts', at.sub) : null;
-  useEffect(() => { jump = (id) => go(id); return () => { jump = null; }; }, []);
+  useEffect(() => { jump = (id, sub) => go(id, null, sub); return () => { jump = null; }; }, []);
   // A new page starts at its top; a search hit is brought into view and marked for a moment.
   useEffect(() => {
     if (page.current) page.current.scrollTop = 0;
@@ -522,6 +641,8 @@ function Preferences({ start, close }) {
     if (first.current) { first.current = false; return; }
     if (phone || at.sub) title.current?.focus({ preventScroll: true });
   }, [at.section, at.sub, at.row]);
+  useEffect(() => { if (!state.accounts.length) close(); }, [!state.accounts.length]); // the last mailbox was removed: the first screen is behind this
+  if (!state.accounts.length) return null;
 
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const hits = words.length ? INDEX.filter(([sec, , label, more]) => { const text = `${SECTIONS.find((s) => s.id === sec).name} ${label} ${more}`.toLowerCase(); return words.every((w) => text.includes(w)); }) : null;
@@ -550,10 +671,10 @@ function Preferences({ start, close }) {
   </div>`;
 }
 
-/** Open Preferences, at a section or at the start. */
-export function openSettings(section) {
+/** Open Preferences, at a section or at the start. With 'accounts' the id of one account can follow. */
+export function openSettings(section, account = null) {
   const id = SECTIONS.some((s) => s.id === section) ? section : null;
-  if (jump) { if (id) jump(id); return; }
-  openDialog((close) => html`<${Preferences} start=${id} close=${close} />`, { label: 'Preferences', width: 940, cls: 'set set-prefs' });
+  if (jump) { if (id) jump(id, account); return; }
+  openDialog((close) => html`<${Preferences} start=${id} account=${account} close=${close} />`, { label: 'Preferences', width: 940, cls: 'set set-prefs' });
 }
 export const openCategoryManager = () => openSettings('categories');

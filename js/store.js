@@ -205,6 +205,7 @@ export const setUndone = (f) => { onUndone = f; };
  * Collections: accounts messages categories contacts calendars events taskLists tasks rules templates blocked buckets.
  * With a label the change can be undone and shows a toast with Undo. Pass null for silent changes
  * (autosave, mark as read on open). { quiet: true } keeps Undo but shows no toast.
+ * Returns what undo() takes, for an Undo that is offered elsewhere.
  */
 const OPTIONAL = ['buckets']; // newer than some saved copies
 export function transact(label, fn, { quiet = false } = {}) {
@@ -237,12 +238,13 @@ export function transact(label, fn, { quiet = false } = {}) {
   });
   if (!ops.length) return;
   save(); tell(made); notify();
-  if (label) offer({ label, ops }, quiet);
+  return label ? offer({ label, ops }, quiet) : undefined;
 }
 function offer(entry, quiet) {
   undoStack.push(entry);
   if (undoStack.length > 50) undoStack.shift();
   if (!quiet) entry.dismiss = onToast(entry.label, { action: 'Undo', onAction: () => undo(entry) });
+  return entry;
 }
 
 const keyOf = (x) => (typeof x === 'object' ? x?.id : x), isSet = (v) => Array.isArray(v) && v.every((x) => keyOf(x) !== undefined);
@@ -319,6 +321,13 @@ function difference(ops, was) {
     else { const patch = {}; for (const f of new Set([...Object.keys(a), ...Object.keys(b)])) if (a[f] !== b[f]) patch[f] = b[f]; if (Object.keys(patch).length) out.push({ kind: 'set', c, id, patch: wire(patch) }); }
   }
   return out;
+}
+/** A change that cannot be taken back any more, because other people were told about it. */
+export function dropUndo(entry) {
+  const i = undoStack.indexOf(entry);
+  if (i < 0) return;
+  undoStack.splice(i, 1);
+  if (typeof entry.dismiss === 'function') entry.dismiss();
 }
 export const canUndo = () => undoStack.length > 0;
 

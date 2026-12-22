@@ -1,5 +1,5 @@
 /* Command palette, shortcuts dialog and the snooze date dialog. */
-.modal:has(> .palette) { place-items: start center; padding-top: min(12vh, 110px); }
+.modal:has(> .palette) { place-items: start center; padding-top: max(calc(16px + var(--over)), min(12vh, 110px)); }
 .palette .pq { display: flex; align-items: center; gap: 10px; min-height: 54px; padding: 0 8px 0 18px; border-bottom: 1px solid var(--line); color: var(--mute); flex: none; }
 .palette .pq input[type="text"] { flex: 1; min-height: 44px; padding: 0; border: 0; background: none; font-size: 16px; }
 .palette .pq input[type="text"]:focus-visible { outline: none; }
@@ -36,7 +36,9 @@
 @media (max-width: 779px) { .shortcuts .kgroups { columns: 1; } }
 @media (max-width: 639px) {
   .modal:has(> .palette) { place-items: start stretch; padding-top: 0; }
-  .dialog.palette { border-radius: 0 0 14px 14px; }
+  .dialog.palette { border-radius: 0 0 14px 14px; padding: var(--over) 0 0; }
+  [data-platform="windows"] .modal:has(> .palette) { padding-top: var(--over); }
+  [data-platform="windows"] .dialog.palette { padding-top: 0; }
   .palette .plist { max-height: min(60dvh, 560px); }
 }
 @media (pointer: coarse) { .palette .po kbd { display: none; } }

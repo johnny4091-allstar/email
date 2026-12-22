@@ -14,6 +14,7 @@
     "test:engine": "node --no-warnings --test \"engine/test/*.test.js\" \"desktop/test/*.test.js\""
   },
   "devDependencies": {
+    "@noble/curves": "2.5.2",
     "@noble/hashes": "2.5.1",
     "buffer": "6.0.3",
     "electron": "45.8.2",

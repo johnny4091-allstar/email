@@ -68,7 +68,7 @@ Without a signature Windows shows "Windows protected your PC" when someone opens
 Even signed, the warning fades only after many people have installed the app, except in the Store. The expensive EV certificates no longer skip it.
 
 Build: `npm run package:windows` (on Linux with Wine 11), or on Windows `npm run build` and then `npx electron-builder --win --x64 --config desktop/builder.json`.
-There is no automatic update yet: it needs a place on the web to fetch new versions from.
+Aerogram brings its new versions itself, see "Bringing out a new version" below.
 
 ## 5. Android: signing, Google Play, or handing out the file
 
@@ -76,6 +76,35 @@ Keep the signing key and its password safe and backed up. Phones accept updates 
 
 - **Google Play**: an account costs [25 US dollars once](https://support.google.com/googleplay/android-developer/answer/6112435) and needs an identity check. New personal accounts must first run a test with [at least 12 people for 14 days](https://support.google.com/googleplay/android-developer/answer/14151465). A privacy policy on the web and the Data safety form are required.
 - **Handing out the APK yourself**: works today after the person allows it. Google is bringing in [developer verification](https://developer.android.com/developer-verification) country by country, worldwide in 2027. A free account for up to 50 devices is enough for a small group.
+
+## Bringing out a new version
+
+The apps look for new versions on a small server of yours (`admin/`, see `ADMIN.md`) and take only what is signed with your key. How it works is in `UPDATES.md`.
+
+Once, before the first version goes out. An app that was built without this can never update itself:
+
+1. `node tools/release.mjs keys` makes your signing key in `.aerogram/release-key.pem` of your user folder, locked with a passphrase, and shows the public key.
+2. Copy the key file to two other places and keep the passphrase apart from it. **If either is lost, everybody has to download and install by hand.** Whoever has both can send programs to all your users.
+3. Copy `config/updates.example.json` to `config/updates.json` and fill in the address of the server, the public key and the page where people can download the app by hand. Nothing in it is secret.
+4. Enter the public key on the admin page under Settings.
+
+For each new version:
+
+1. Raise `version` in `package.json`, always in the form `1.4.2`. A version that is out never changes, and there is no way back to a lower one: a mistake is mended with a higher number.
+2. Build: `npm run package:windows`, and for Android as in `ANDROID-BUILD.md`, signed with your Android key.
+3. Sign each package and say what is new, in words people understand:
+   ```sh
+   node tools/release.mjs sign dist/windows/Aerogram-Setup-1.4.2.exe --notes "Faster search."
+   node tools/release.mjs sign android/app/build/outputs/apk/release/app-release.apk --notes "Faster search."
+   ```
+   It refuses a package of another version, a test build and a key the apps do not know. The result is a folder `dist/release-windows-1.4.2/`; `node tools/release.mjs check <folder>` looks at it again.
+4. Install it on one computer of your own and try it.
+5. Upload the folder on the admin page and give it to a few people first, then to all.
+
+On a build machine the passphrase comes from the variable `AEROGRAM_RELEASE_PASSPHRASE`. Better sign on your own computer: a key on a build machine is only as safe as that machine.
+
+The portable program and copies from Google Play do not update this way: the first leads to your download page, the second is updated by Google Play.
+On Windows, never change `appId`, `productName` or the package name in `tools/build.mjs`. The installer finds the old version by them.
 
 ## Before the first release
 

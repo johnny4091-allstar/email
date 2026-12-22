@@ -29,3 +29,17 @@ export function readMailto(text) {
   const list = (s) => String(s || '').split(',').map((x) => x.replace(/[\r\n\0]/g, '').trim()).filter(Boolean).slice(0, 200);
   return { to: [...url.pathname.split(',').map(plain).flatMap(list), ...list(q.to)], cc: list(q.cc), bcc: list(q.bcc), subject: (q.subject || '').replace(/[\r\n\0]+/g, ' ').slice(0, 1000), body: (q.body || '').replace(/\r\n?/g, '\n').slice(0, 100000) };
 }
+
+// --- the size of everything in the window, as in a browser ----------------------------------------------
+const SIZES = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+/** The next size: way 1 larger, -1 smaller, 0 back to normal. */
+export function zoomStep(now, way) {
+  if (!way) return 1;
+  const at = SIZES.reduce((best, z, i) => (Math.abs(z - now) < Math.abs(SIZES[best] - now) ? i : best), SIZES.indexOf(1));
+  return SIZES[Math.max(0, Math.min(SIZES.length - 1, at + way))];
+}
+/** What a key press asks for: 1, -1, 0, or null when it is about something else. `input` is Electron's before-input-event. */
+export function zoomKey(input) {
+  if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt) return null;
+  return { '+': 1, '=': 1, '-': -1, _: -1, 0: 0 }[input.key] ?? null;
+}

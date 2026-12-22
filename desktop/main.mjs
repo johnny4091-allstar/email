@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { canRun, isWeb, readMailto, safeName } from './safe.mjs';
+import { canRun, isWeb, readMailto, safeName, zoomKey, zoomStep } from './safe.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), UI = join(HERE, 'ui'), ORIGIN = 'app://aerogram';
 const WINDOWS = process.platform === 'win32';
@@ -20,7 +20,8 @@ mkdirSync(join(MAIL, 'files'), { recursive: true });
 
 // --- settings of the shell itself -----------------------------------------------------------------------
 const settingsFile = join(DATA, 'shell.json');
-const settings = { tray: true, startWithWindows: false, bounds: null, maximized: false, look: 'dark', ...(() => { try { return JSON.parse(readFileSync(settingsFile, 'utf8')); } catch { return {}; } })() };
+const settings = { tray: true, startWithWindows: false, bounds: null, maximized: false, look: 'dark', zoom: 1, ...(() => { try { return JSON.parse(readFileSync(settingsFile, 'utf8')); } catch { return {}; } })() };
+settings.zoom = Number.isFinite(settings.zoom) ? Math.max(0.67, Math.min(2, settings.zoom)) : 1;
 const saveSettings = () => { try { writeFileSync(settingsFile, JSON.stringify(settings)); } catch (e) { log('error', `settings: ${e.message}`); } };
 
 // --- log: technical lines only, kept small ---------------------------------------------------------------
@@ -48,7 +49,11 @@ const opened = join(app.getPath('temp'), 'Aerogram');
 
 // --- what the engine may ask for ----------------------------------------------------------------------------
 const notes = new Map();
-const browse = (url) => { if (isWeb(url)) return shell.openExternal(url); log('warn', 'refused to open an address'); };
+const browse = (url) => {
+  if (/^mailto:/i.test(url)) return mailto(url); // this is the mail program
+  if (isWeb(url)) return shell.openExternal(url);
+  log('warn', 'refused to open an address');
+};
 const ANSWERS = {
   async 'secret-get'(k) { const v = (await loadSecrets())[k]; if (!v) return null; const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(v, 'base64')); if (shouldReEncrypt) await ANSWERS['secret-set'](k, result); return result; },
   async 'secret-set'(k, v) {
@@ -110,6 +115,7 @@ function startEngine() {
     if (engine !== e) return;
     engine = null;
     if (quitting) return;
+    if (win && !win.isDestroyed()) win.webContents.send('engine-gone');
     log('error', `engine stopped with ${code}`);
     falls = [...falls.filter((t) => t > Date.now() - 60000), Date.now()];
     if (falls.length > 3) return dialog.showErrorBox('Aerogram has a problem', 'The mail engine keeps stopping. Please restart the app. Your mail is safe.');
@@ -126,26 +132,42 @@ function connect() {
 }
 
 // --- the window ---------------------------------------------------------------------------------------------
-let win = null, tray = null;
-const COLORS = { color: '#0a1430', symbolColor: '#e8f1f6', height: 52 };
+let win = null, tray = null, crashes = [];
+const PAGE = `${ORIGIN}/index.html`;
+// The frame of the interface is a night sky in both looks, so the buttons are light on it. The bar they lie in is 54 pixels high, more when the page is enlarged.
+const overlay = () => ({ color: '#00000000', symbolColor: '#e8f1f6', height: Math.round(54 * settings.zoom) - 1 });
+const leastSize = () => [Math.round(400 * Math.max(1, settings.zoom)), 480];
+function zoom(way) {
+  const now = zoomStep(settings.zoom, way);
+  if (now !== settings.zoom) {
+    settings.zoom = now; saveSettings();
+    win.webContents.setZoomFactor(now); win.setMinimumSize(...leastSize()); win.setTitleBarOverlay(overlay());
+  }
+  win.webContents.send('shell', 'zoom', now);
+}
 function visibleBounds(b) { // the screen it was on may be gone
   return b && screen.getAllDisplays().some(({ workArea: a }) => b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y >= a.y - 10 && b.y < a.y + a.height - 60) ? b : { width: 1320, height: 860 };
 }
 function createWindow({ hidden = false } = {}) {
   win = new BrowserWindow({
-    ...visibleBounds(settings.bounds), minWidth: 400, minHeight: 480, show: false, title: 'Aerogram', backgroundColor: '#0a1430', icon: join(HERE, 'icons', WINDOWS ? 'icon.ico' : 'icon.png'),
-    titleBarStyle: 'hidden', titleBarOverlay: COLORS,
-    webPreferences: { preload: join(HERE, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: true, devTools: !app.isPackaged },
+    ...visibleBounds(settings.bounds), minWidth: leastSize()[0], minHeight: leastSize()[1], show: false, title: 'Aerogram', backgroundColor: '#0a1430', icon: join(HERE, 'icons', WINDOWS ? 'icon.ico' : 'icon.png'),
+    titleBarStyle: 'hidden', titleBarOverlay: overlay(),
+    webPreferences: { preload: join(HERE, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: true, devTools: !app.isPackaged, zoomFactor: settings.zoom },
   });
   win.removeMenu();
   if (settings.maximized && !hidden) win.maximize();
   const keep = () => { if (!win.isMinimized()) { settings.maximized = win.isMaximized(); settings.bounds = win.getNormalBounds(); saveSettings(); } };
-  win.on('close', (e) => { keep(); if (!quitting && settings.tray) { e.preventDefault(); win.hide(); if (!settings.toldTray) { settings.toldTray = true; saveSettings(); if (WINDOWS) tray?.displayBalloon({ title: 'Aerogram keeps checking for mail', content: 'You find it beside the clock. To close it completely, right-click the symbol and choose Quit.' }); } } });
+  win.on('close', (e) => { keep(); if (quitting) return; e.preventDefault(); if (!settings.tray) return app.quit(); win.hide(); if (!settings.toldTray) { settings.toldTray = true; saveSettings(); if (WINDOWS) tray?.displayBalloon({ title: 'Aerogram keeps checking for mail', content: 'You find it beside the clock. To close it completely, right-click the symbol and choose Quit.' }); } });
   win.on('closed', () => { win = null; if (!quitting) app.quit(); });
   win.once('ready-to-show', () => { if (!hidden) win.show(); });
-  // The window shows our own pages and nothing else.
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(`${ORIGIN}/`)) { e.preventDefault(); browse(url); } });
-  win.webContents.on('will-frame-navigate', (e) => { if (!e.url.startsWith(`${ORIGIN}/`)) e.preventDefault(); });
+  // The window shows our one page and nothing else.
+  const ours = (url) => url.split('#')[0] === PAGE;
+  win.webContents.on('will-navigate', (e) => { if (!ours(e.url)) e.preventDefault(); });
+  win.webContents.on('will-frame-navigate', (e) => { if (ours(e.url)) return; e.preventDefault(); if (e.isMainFrame) browse(e.url); }); // this one also hears of mailto:
+  // Without a menu no key reloads the page or changes its size, so the ones for the size are looked after here.
+  win.webContents.on('before-input-event', (e, input) => { const way = zoomKey(input); if (way !== null) { e.preventDefault(); zoom(way); } });
+  win.webContents.on('zoom-changed', (_, way) => zoom(way === 'in' ? 1 : -1)); // Ctrl and the wheel
+  win.webContents.on('dom-ready', () => { win?.webContents.setZoomFactor(settings.zoom); });
   win.webContents.setWindowOpenHandler(({ url }) => { browse(url); return { action: 'deny' }; });
   win.webContents.on('context-menu', (_, p) => {
     if (!p.isEditable && !p.selectionText && !p.linkURL) return;
@@ -155,8 +177,14 @@ function createWindow({ hidden = false } = {}) {
     else { if (p.selectionText) items.push({ role: 'copy' }); if (p.linkURL && isWeb(p.linkURL)) items.push({ label: 'Copy link address', click: () => clipboard.writeText(p.linkURL.replace(/^mailto:/i, '')) }); }
     if (items.length) Menu.buildFromTemplate(items).popup();
   });
-  win.webContents.on('render-process-gone', (_, d) => { log('error', `interface stopped: ${d.reason}`); if (!quitting && d.reason !== 'clean-exit') win?.reload(); });
-  win.loadURL(`${ORIGIN}/index.html`);
+  win.webContents.on('render-process-gone', (_, d) => {
+    log('error', `interface stopped: ${d.reason}`);
+    if (quitting || d.reason === 'clean-exit') return;
+    crashes = [...crashes.filter((t) => t > Date.now() - 60000), Date.now()];
+    if (crashes.length > 3) return dialog.showErrorBox('Aerogram has a problem', 'The window keeps stopping. Please restart the app. Your mail is safe.');
+    win?.loadURL(PAGE);
+  });
+  win.loadURL(PAGE);
 }
 function showWindow() {
   if (!win) createWindow(); else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
@@ -187,6 +215,12 @@ app.on('second-instance', (_, argv) => { const link = linkIn(argv); if (link) ma
 const trusted = (e) => e.senderFrame?.url.startsWith(`${ORIGIN}/`) && e.sender === win?.webContents;
 ipcMain.on('interface-ready', (e) => { if (e.sender === win?.webContents) connect(); });
 ipcMain.on('look', (e, look) => { if (trusted(e) && ['dark', 'light', 'system'].includes(look)) { settings.look = look; nativeTheme.themeSource = look; saveSettings(); } });
+ipcMain.on('close', (e) => { if (trusted(e)) win.close(); });
+// What was open, for the page that takes the place of one that crashed. Only in memory, and gone with the app.
+let kept = null, left = null;
+ipcMain.on('keep', (e, text) => { if (trusted(e)) kept = text.slice(0, 200000); });
+ipcMain.handle('kept', (e) => (trusted(e) ? kept : null));
+ipcMain.on('left', (e) => { if (trusted(e)) left?.(); });
 const isDefaultMail = async () => { try { return WINDOWS && (await app.getApplicationInfoForProtocol('mailto:x')).path.toLowerCase() === process.execPath.toLowerCase(); } catch { return false; } };
 ipcMain.handle('shell-settings', async (e, patch) => {
   if (!trusted(e)) return null;
@@ -208,6 +242,7 @@ ipcMain.handle('print', async (e, html, title) => { // a window without scripts 
 });
 
 // --- start and end ------------------------------------------------------------------------------------------------
+Menu.setApplicationMenu(null); // its keys would reload the page or close it
 app.whenReady().then(async () => {
   await rm(opened, { recursive: true, force: true }).catch(() => {}); // copies opened in other programs last time
   nativeTheme.themeSource = settings.look;
@@ -232,10 +267,13 @@ app.whenReady().then(async () => {
 app.on('activate', showWindow);
 app.on('window-all-closed', () => { if (!settings.tray) app.quit(); });
 app.on('before-quit', (e) => {
-  if (quitting && !engine) return;
+  if (!engine) { quitting = true; return; }
+  e.preventDefault(); // first the page hands over what is being written, then the engine finishes what it is saving
+  if (quitting) return;
   quitting = true;
-  if (!engine) return;
-  e.preventDefault(); // let the engine finish what it is writing
-  const done = () => { engine = null; app.quit(); };
-  engine.once('exit', done); toEngine({ kind: 'stop' }); setTimeout(() => { engine?.kill(); }, 5000);
+  const stop = () => { left = null; clearTimeout(slow); if (!engine) return app.quit(); engine.once('exit', () => { engine = null; app.quit(); }); toEngine({ kind: 'stop' }); setTimeout(() => { engine?.kill(); }, 5000); };
+  const slow = setTimeout(stop, 2000);
+  if (!win || win.isDestroyed()) return stop();
+  left = stop;
+  win.webContents.send('shell', 'leaving');
 });

@@ -1,0 +1,5 @@
+{
+  "url": "https://updates.example",
+  "keys": ["<public key, from: node tools/release.mjs keys>"],
+  "page": "https://www.example/download"
+}

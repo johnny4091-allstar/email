@@ -30,8 +30,13 @@
   --shadow: 0 1px 2px rgb(0 0 0 / .2), 0 14px 40px rgb(2 8 24 / .45);
   --r: 8px;                                   /* controls; panels use 12px */
   --row: 34px;                                /* control height */
+  /* What the system draws over the page. The phone says how far its bars reach (js/frame.js), Windows where its buttons are. */
+  --inset-top: env(safe-area-inset-top, 0px); --inset-right: env(safe-area-inset-right, 0px); --inset-bottom: env(safe-area-inset-bottom, 0px); --inset-left: env(safe-area-inset-left, 0px);
+  --over: var(--inset-top);                   /* what fills the window keeps this much free above */
+  --caption: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)); /* width of the Windows buttons */
   --stripe: linear-gradient(90deg, #63f0b4, #4fd3e3 40%, #a79bff 75%, #e58be0);
 }
+:root[data-platform="windows"] { --over: env(titlebar-area-height, 0px); }
 /* The look setting wins over the theme of the page that hosts the app. */
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-look="light"] { color-scheme: light; }
@@ -58,6 +63,10 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
 .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .boot { color: #d5e6ee !important; margin: 0; padding: 40vh 16px 0; text-align: center; font-size: 17px; color: var(--mute); }
+.boot .btn { margin: 18px auto 0; font-size: 14px; }
+p.boot .btn { display: flex; }
+/* The apps know the look of last time: the frame with an empty panel in it is there at once. */
+[data-known] .boot { position: fixed; inset: calc(54px + var(--inset-top)) calc(8px + var(--inset-right)) calc(8px + var(--inset-bottom)) calc(56px + var(--inset-left)); display: grid; place-content: center; padding: 24px; border-radius: 12px; background: var(--paper); color: var(--mute) !important; }
 .scroll-y { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 
 /* --- controls --- */
@@ -106,8 +115,9 @@ kbd { font: 13px/1 var(--font); color: var(--mute); padding: 3px 6px; border: 1p
 .sky + .sky { opacity: 0; transition: opacity 1.1s ease-in-out; }
 .sky + .sky.lit { opacity: 1; }
 .app > .bar, .rail, .side, .frame { color-scheme: dark; color: var(--ink); }
-.app { height: 100%; display: grid; grid-template: "bar bar" auto "rail stage" minmax(0, 1fr) / 56px minmax(0, 1fr); }
-.app > .bar { grid-area: bar; display: flex; align-items: center; gap: 6px; height: 54px; padding: 0 10px 0 8px; position: relative; z-index: 5; }
+.app { height: 100%; display: grid; grid-template: "bar bar" auto "rail note" auto "rail stage" minmax(0, 1fr) / 56px minmax(0, 1fr); padding: 0 var(--inset-right) var(--inset-bottom) var(--inset-left); }
+.app.none { display: block; padding-top: var(--inset-top); }
+.app > .bar { grid-area: bar; display: flex; align-items: center; gap: 6px; height: calc(54px + var(--inset-top)); padding: var(--inset-top) calc(var(--caption) + 10px) 0 8px; position: relative; z-index: 5; }
 .app > .bar .ib { color: #e9f2f7; width: 40px; height: 40px; }
 .app > .bar .ib:hover:not(:disabled), .app > .bar .ib.on { background: rgb(233 242 247 / .16); }
 .brand { display: flex; align-items: center; gap: 9px; font-size: 18px; font-weight: 650; letter-spacing: -.01em; padding: 0 10px 0 4px; text-shadow: 0 0 12px rgb(6 14 34 / .7); }
@@ -115,6 +125,13 @@ kbd { font: 13px/1 var(--font); color: var(--mute); padding: 3px 6px; border: 1p
 .app > .bar .tools { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .spin .ico { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* One quiet line about the mailboxes or the connection. */
+.statusline { grid-area: note; display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 0 8px 8px 0; padding: 0 4px 0 14px; border-radius: 12px; background: var(--night); color: var(--ink); color-scheme: dark; }
+.statusline > .ico { color: var(--warn); }
+.statusline > .clip { flex: 0 1 auto; }
+.statusline .do { flex: none; min-height: 32px; padding: 0 10px; border-radius: 6px; font-weight: 600; color: var(--link); }
+.statusline .do:hover, .statusline .ib:hover { background: rgb(233 242 247 / .14); }
+.statusline .ib { margin-left: auto; width: 32px; height: 32px; }
 .rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0 10px; }
 .rail button { position: relative; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 11px; color: #cfdeea; }
 .rail button:hover { background: rgb(233 242 247 / .14); color: #fff; }
@@ -126,12 +143,12 @@ kbd { font: 13px/1 var(--font); color: var(--mute); padding: 3px 6px; border: 1p
 .panel { background: var(--paper); border-radius: 12px; overflow: hidden; }
 .side { flex: 0 0 236px !important; display: flex; flex-direction: column; background: var(--night); border-radius: 12px; margin-right: 8px; overflow: hidden; }
 .side .fold:hover, .side .an:hover { background: rgb(233 242 247 / .1); }
-.side.drawer { position: fixed; z-index: 40; inset: 0 auto 0 0; width: min(300px, 86vw); margin: 0; border-radius: 0 14px 14px 0; background: #0c1830; box-shadow: var(--shadow); padding-top: 6px; }
+.side.drawer { position: fixed; z-index: 40; inset: 0 auto 0 0; width: min(300px, 86vw); margin: 0; border-radius: 0 14px 14px 0; background: #0c1830; box-shadow: var(--shadow); padding: calc(6px + var(--inset-top)) 0 var(--inset-bottom) var(--inset-left); }
 .scrim { position: fixed; inset: 0; z-index: 39; background: rgb(8 10 20 / .45); }
 
 /* --- layers --- */
 .catch { position: fixed; inset: 0; z-index: 90; }
-.menu, .pop { position: fixed; z-index: 91; background: var(--raise); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-height: calc(100vh - 16px); overflow-y: auto; max-width: calc(100vw - 16px); }
+.menu, .pop { position: fixed; z-index: 91; background: var(--raise); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-height: calc(100vh - 16px - var(--over) - var(--inset-bottom)); overflow-y: auto; max-width: calc(100vw - 16px); }
 .menu { min-width: 200px; padding: 5px; }
 .menu hr { margin: 5px 4px; }
 .mh { padding: 6px 10px 4px; font-size: 13px; font-weight: 600; color: var(--mute); }
@@ -143,40 +160,67 @@ kbd { font: 13px/1 var(--font); color: var(--mute); padding: 3px 6px; border: 1p
 .mi:focus-visible { box-shadow: inset 0 0 0 2px var(--blue); }
 .mi.danger, .mi.danger > .ico { color: var(--red); }
 .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; display: inline-block; }
-.modal { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; background: rgb(8 10 20 / .5); }
-.dialog { width: 100%; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; background: var(--paper); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }
+.modal { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: calc(16px + var(--over)) calc(16px + var(--inset-right)) calc(16px + var(--inset-bottom)) calc(16px + var(--inset-left)); background: rgb(8 10 20 / .5); }
+.dialog { width: 100%; max-height: calc(100vh - 32px - var(--over) - var(--inset-bottom)); max-height: calc(100dvh - 32px - var(--over) - var(--inset-bottom)); display: flex; flex-direction: column; background: var(--paper); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }
 .dialog > form { display: contents; }
 .dhead { display: flex; align-items: center; gap: 8px; padding: 14px 10px 10px 20px; }
 .dhead h2 { flex: 1; font-size: 19px; }
 .dbody { padding: 4px 20px 20px; overflow-y: auto; display: grid; gap: 14px; align-content: start; grid-auto-rows: max-content; }
 .dfoot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
-.toasts { position: fixed; z-index: 100; left: 50%; bottom: 20px; transform: translateX(-50%); display: grid; justify-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
+.toasts { position: fixed; z-index: 100; left: 50%; bottom: calc(20px + var(--inset-bottom)); transform: translateX(-50%); display: grid; justify-items: center; gap: 8px; width: max-content; max-width: min(640px, calc(100vw - 32px)); pointer-events: none; }
 .toast { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 6px 8px 6px 16px; border-radius: 10px; background: light-dark(#0f1d38, #e6f5f1); color: light-dark(#fff, #0a1a2a); box-shadow: var(--shadow); pointer-events: auto; }
 .toast > span { padding-right: 8px; overflow-wrap: anywhere; }
 .toast button { flex: none; min-height: 30px; padding: 0 10px; border-radius: 6px; font-weight: 650; color: light-dark(#86efc8, #0a6952); }
+.toast .shut { display: grid; place-items: center; width: 30px; padding: 0; }
 .toast button:hover { background: rgb(128 140 170 / .25); }
 .toast :focus-visible { outline-color: currentColor; }
 
-/* A docked compose window has its Send button at the bottom right: keep toasts off it. */
-@media (min-width: 640px) { body:has(.cwin) .toasts { left: 16px; transform: none; justify-items: start; } }
+/* A docked compose window has its Send button at the bottom right, an answer in the reading pane beside the list: keep toasts off it. */
+@media (min-width: 640px) { body:has(.cwin, .compose.inline) .toasts { left: calc(16px + var(--inset-left)); transform: none; justify-items: start; } }
+@media (min-width: 640px) and (max-width: 1239px) { body:has(.cwin.is-open, .compose.inline) .toasts { bottom: calc(136px + var(--inset-bottom)); } }
+@media (min-width: 640px) { body:has(.cwin.is-max) .toasts { bottom: calc(max(24px, (100dvh - var(--over) - 860px) / 2) + 118px + var(--inset-bottom)); } }
 @media (max-width: 639px) {
-  .app { grid-template: "bar" auto "stage" minmax(0, 1fr) "rail" auto / minmax(0, 1fr); }
+  .app { grid-template: "bar" auto "note" auto "stage" minmax(0, 1fr) "rail" auto / minmax(0, 1fr); padding-bottom: 0; }
   .stage { padding: 0; }
+  .statusline { min-height: 44px; margin: 0; border-radius: 0; }
+  .statusline .do { min-height: 44px; }
+  .statusline .ib { width: 44px; height: 44px; }
+  [data-known] .boot { inset: calc(54px + var(--inset-top)) var(--inset-right) calc(57px + var(--inset-bottom)) var(--inset-left); border-radius: 0; }
+  .side.drawer { padding-top: calc(6px + var(--over)); }
   .panel { border-radius: 0; }
-  .rail { flex-direction: row; justify-content: space-around; padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px)); }
+  .rail { flex-direction: row; justify-content: space-around; padding: 4px 8px calc(4px + var(--inset-bottom)); }
   .rail button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; width: auto; min-width: 64px; height: 48px; font-size: 13px; line-height: 1.2; }
   .rail button.on { background: rgb(86 230 174 / .2); color: var(--link); }
   .rail button span { display: block; }
   .rail .gap, .rail .wide { display: none; }
   .brand b { display: none; }
-  .app > .bar { gap: 2px; padding-inline: 4px; background: var(--night); } /* keeps the lights away from the thin icons */
-  .toasts { bottom: 72px; }
-  .modal { padding: 0; place-items: end stretch; }
-  .dialog { max-width: none !important; max-height: 94dvh; border-radius: 14px 14px 0 0; }
+  .app > .bar { gap: 2px; padding-inline: 4px calc(var(--caption) + 4px); background: var(--night); } /* keeps the lights away from the thin icons */
+  /* Above New message and the sections, above Send while something is written, above the buttons of a sheet. */
+  .toasts { bottom: calc(132px + var(--inset-bottom)); }
+  body:has(.cwin.is-open) .toasts { bottom: calc(142px + var(--inset-bottom)); }
+  body:has(.compose.inline) .toasts { bottom: calc(186px + var(--inset-bottom)); }
+  body:has(.dialog) .toasts { bottom: calc(84px + var(--inset-bottom)); }
+  .modal { padding: var(--over) var(--inset-right) 0 var(--inset-left); place-items: end stretch; }
+  .dialog { max-width: none !important; max-height: min(94dvh, calc(100dvh - var(--over))); padding-bottom: var(--inset-bottom); border-radius: 14px 14px 0 0; }
+  :root .dialog.set-prefs { height: calc(100dvh - var(--over)); }
   input:not([type]), input[type="text"], input[type="email"], input[type="search"], input[type="tel"], input[type="url"], input[type="number"], input[type="date"], input[type="time"], textarea, .select select { font-size: 16px; }
 }
 @media (pointer: coarse) {
   .btn.small, .toast button { min-height: 40px; }
   .tag button::after { content: ""; position: absolute; inset: -14px; }
+}
+/* --- in the apps --- */
+/* Windows: the top bar is the title bar. It moves the window, what is in it does not, and what lies over it neither. */
+[data-platform="windows"] :is(.app > .bar, .app.none, #app:has(> .boot)) { -webkit-app-region: drag; app-region: drag; user-select: none; }
+[data-platform="windows"] :is(.bar > .ib, .bar > .find > *, .bar > .tools > *, .app.none :is(button, input, select, a, label), .boot button, .dialog, .catch, .menu, .pop, .scrim, .side.drawer, .cwin, .toast) { -webkit-app-region: no-drag; app-region: no-drag; }
+/* A narrow window keeps the search: Preferences are in the menu of the accounts there. */
+@media (max-width: 519px) { [data-platform="windows"] .bar .prefs { display: none; } }
+@media (max-width: 439px) { [data-platform="windows"] .bar .brand { display: none; } }
+/* What the other sheets place by themselves. The WebView knows no env(safe-area-*), so the distances of the shell go in here. */
+:root[data-platform] .cdock .cwin.is-max { inset: var(--over) 0 var(--inset-bottom); height: min(860px, calc(100dvh - 48px - var(--over) - var(--inset-bottom))); }
+@media (max-width: 639px) {
+  :root[data-platform] .fab { bottom: calc(72px + var(--inset-bottom)); right: calc(16px + var(--inset-right)); }
+  :root[data-platform] .cdock.phone { bottom: calc(57px + var(--inset-bottom)); }
+  :root[data-platform] .cdock.phone .cwin.is-open { top: calc(var(--vt, 0px) + var(--over)); height: calc(var(--vh, 100dvh) - var(--over)); padding-bottom: var(--inset-bottom); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

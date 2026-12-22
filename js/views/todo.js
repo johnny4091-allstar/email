@@ -1,6 +1,8 @@
 // To do: smart lists, the user's own lists, quick add that reads simple words, steps, repeats, and tasks made from mail.
 import { html, cx, Icon, IconBtn, Btn, Side, Empty, useMedia, PHONE, DRAWER, openMenu, openPopover, openDialog, DialogHead, confirmDialog, promptDialog, toast, useState, useEffect, useLayoutEffect, useRef } from '../lib/ui.js';
 import { useApp, setUI, transact, undo, uid, byId, state, ui } from '../store.js';
+import { backend } from '../backend.js';
+import { keep } from '../live.js';
 import { revealMessage } from '../actions.js';
 import { startOfDay, startOfWeek, addDays, addMonths, dayDiff, fmtDate, fmtDateLong, fmtDayYear, fmtWeekday, fmtStamp, toDateInput, fromInputs } from '../lib/dates.js';
 
@@ -87,6 +89,16 @@ const homeList = () => byId('taskLists', 'l-tasks') || state.taskLists[0];
 const listOf = (task) => byId('taskLists', task.list) || homeList();
 const isOverdue = (k) => !k.done && k.due != null && dayDiff(k.due) < 0;
 const flaggedMail = () => state.messages.filter((m) => m.flagged && !['trash', 'junk', 'outbox'].includes(m.folder)).sort((a, b) => b.date - a.date);
+const asked = new Set();
+/** Only the newest mail is loaded. This brings the messages that these tasks were made from. */
+function useMailOf(tasks) {
+  const ids = backend ? [...new Set(tasks.map((k) => k?.messageId))].filter((id) => id && !asked.has(id) && !byId('messages', id)) : [];
+  useEffect(() => {
+    if (!ids.length) return;
+    ids.forEach((id) => asked.add(id));
+    backend.call('messages', { ids }).then((r) => keep(r.messages), () => ids.forEach((id) => asked.delete(id)));
+  }, [ids.join()]);
+}
 const BELONGS = {
   myday: (k) => k.myDay && (!k.done || dayDiff(k.doneAt || 0) === 0),
   important: (k) => k.important,
@@ -294,7 +306,7 @@ function TaskRow({ k, view, shown, canOrder, showList, suggestion, mouse }) {
       { label: 'Move to list', icon: 'list', items: listItems(k.list, (id) => moveToList(k.id, id)) },
       canOrder && at > 0 && { label: 'Move up', icon: 'arrow-up', kbd: 'Alt ↑', onClick: () => shift(false) },
       canOrder && at < shown.length - 1 && { label: 'Move down', icon: 'arrow-down', kbd: 'Alt ↓', onClick: () => shift(true) },
-      mail && { label: 'Open the message', icon: 'mail', onClick: () => revealMessage(k.messageId) },
+      (mail || (backend && k.messageId)) && { label: 'Open the message', icon: 'mail', onClick: () => revealMessage(k.messageId) },
       '-',
       { label: 'Delete task', icon: 'trash-2', danger: true, onClick: () => deleteTask(k.id) },
     ], { label: k.title });
@@ -345,6 +357,7 @@ function Detail({ id, close, sheet }) {
   useApp();
   const k = byId('tasks', id), [step, setStep] = useState('');
   useEffect(() => { if (!k) close(); }, [!k]);
+  useMailOf([k]);
   if (!k) return null;
   const steps = k.steps || [], done = steps.filter((s) => s.done).length, list = listOf(k), mail = k.messageId && byId('messages', k.messageId), late = isOverdue(k);
   const set = (label, patch) => patchTask(label, id, patch);
@@ -436,6 +449,7 @@ export function TodoView() {
     '-', { label: 'Reverse order', icon: 'arrow-up-down', checked: dir < 0, onClick: () => setUI({ taskSortDir: -dir }) },
   ], { label: 'Sort', alignEnd: true });
   const sortName = SORTS.find(([v]) => v === sort)[1];
+  useMailOf([...open, ...more]);
 
   return html`<div class="todo">
     <${Side} label="Task lists" cls="todo-side">
@@ -444,6 +458,7 @@ export function TodoView() {
         ${SMART.map((s) => html`<${SideItem} key=${s.id} ...${s} onDropTask=${{ myday: (id) => patchTask('Added to My day', id, { myDay: true }, {}), important: (id) => patchTask('Marked as important', id, { important: true }, {}), planned: (id) => patchTask('Due today', id, { due: startOfDay() }, {}) }[s.id]} />`)}
         <div class="h"><span>Lists</span><${IconBtn} n="plus" size=${16} label="New list" onClick=${addList} /></div>
         ${state.taskLists.map((l) => html`<${SideItem} key=${l.id} id=${l.id} name=${l.name} color=${l.color} menu=${(e) => listMenu(e, l)} onDropTask=${(id) => moveToList(id, l.id)} />`)}
+        ${backend && html`<p class="nil">Tasks and lists stay on this device.</p>`}
       </nav>
     <//>
     <section class="board panel" aria-label=${name}>

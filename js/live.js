@@ -2,7 +2,7 @@
 // Does nothing in the preview, where `backend` is null.
 import { useEffect } from '../vendor/preact-htm.js';
 import { backend } from './backend.js';
-import { state, ui, setUI, subscribe, bootFrom, applyPatch, settled, setSaved, fill, byId } from './store.js';
+import { state, ui, setUI, subscribe, bootFrom, applyPatch, settled, setSaved, isSaved, fill, byId } from './store.js';
 import { folderAccount } from './select.js';
 import { toast } from './lib/ui.js';
 
@@ -17,7 +17,7 @@ export async function ask(method, params, { quiet = false } = {}) {
 
 // --- changes, on their way to the engine --------------------------------------------------------
 // One delivery at a time, so that they arrive in order; what is changed meanwhile goes with the next one.
-let deliveries = 0, next = null, running = null;
+let deliveries = 0, next = null, running = null, rushed = null;
 function carry(ops) {
   next ??= { n: ++deliveries, parts: [] };
   next.parts.push(ops);
@@ -46,7 +46,16 @@ async function deliver() {
   }
 }
 /** Everything changed so far is with the engine. */
-export async function delivered() { while (running) await running; }
+export async function delivered() { while (running || rushed) await (running || rushed); }
+/** The window is closing or out of sight: what is waiting for its turn goes now. It could be stopped before the answer to the one before. */
+export function hurry() {
+  if (!next || !isSaved()) return; // while something has to be sent again, the order counts more
+  const { n, parts } = next;
+  next = null;
+  const mine = rushed = backend.call('commit', { n, ops: parts.flat() })
+    .then(() => settled(n), () => { next = { n: next?.n ?? n, parts: [...parts, ...(next?.parts || [])] }; running ??= deliver().finally(() => { running = null; }); })
+    .finally(() => { if (rushed === mine) rushed = null; });
+}
 
 // --- start --------------------------------------------------------------------------------------
 const FIRST = 200; // messages per folder the engine hands over at the start
@@ -60,6 +69,13 @@ async function open() {
   for (const [k, list] of dates) if (list.length >= FIRST) reached.set(k, list.sort((a, b) => b - a)[FIRST - 1]);
   setUI({ status: Object.fromEntries(status.map((s) => [s.account, s])), older: {}, found: null });
 }
+/** The engine was started again: what is on its way goes there first, then everything is asked for afresh. What is being written stays as it is. */
+export async function resume() {
+  let n;
+  do { await delivered(); n = deliveries; whole.clear(); troubles.clear(); await open(); } while (n !== deliveries); // once more when something was changed meanwhile
+  if (ui.thread) { await loadThread(ui.thread); await findMessage(ui.thread); }
+  key = ''; look();
+}
 /** Resolves when the mailbox is on the screen's side. `on` hears about single events: { open, compose, search, … }. */
 export async function start(on = {}) {
   let early = [];
@@ -70,7 +86,7 @@ export async function start(on = {}) {
     setUI({ status: { ...ui.status, [account]: s } });
     if (was === 'offline' && ['idle', 'syncing'].includes(s.state)) again();
   });
-  backend.on('toast', ({ text }) => toast(text, { ms: 9000 }));
+  backend.on('toast', ({ text, message }) => toast(text, { ms: 9000, ...(message && on.open && { action: 'Show', onAction: () => on.open({ message }) }) }));
   backend.on('search', heard);
   for (const [event, fn] of Object.entries(on)) backend.on(event, fn);
   await open();
@@ -149,7 +165,7 @@ export function loadBody(id) {
     troubles.delete(id);
     const m = byId('messages', id);
     // A draft may have been written in while its text was on the way.
-    if (m) fill('messages', id, { ...b, html: m.html ?? b.html ?? '' });
+    if (m) fill('messages', id, { ...b, html: m.html ?? b.html ?? '', inline: [...(m.inline || []), ...(b.inline || []).filter((f) => !m.inline?.some((x) => x.cid === f.cid))] });
     recent.delete(id); recent.add(id); makeRoom();
     return byId('messages', id);
   }, (e) => { troubles.set(id, e); setUI({}); throw e; }).finally(() => loading.delete(id)));

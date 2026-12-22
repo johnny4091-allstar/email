@@ -7,6 +7,7 @@
 .todo-side nav { flex: 1; padding: 4px 8px 12px; }
 .todo-side .h { display: flex; align-items: center; justify-content: space-between; min-height: 32px; margin-top: 12px; padding-left: 10px; font-size: 13px; font-weight: 600; color: var(--mute); }
 .todo-side .h .ib { width: 28px; height: 28px; }
+.todo-side .nil { padding: 8px 10px; font-size: 13px; color: var(--mute); }
 .todo-side .item { position: relative; display: flex; align-items: center; border-radius: var(--r); }
 .todo-side .item:hover { background: var(--tint); }
 .todo-side .item.on { background: var(--pick); font-weight: 600; }

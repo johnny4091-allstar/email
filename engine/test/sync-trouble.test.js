@@ -185,15 +185,16 @@ it('two programs change the same mailbox at random, over a bad line', async (own
   await x.idle();
   let n = 4711; const random = (max) => { n = (Math.imul(n, 1103515245) + 12345) & 0x7fffffff; return (n >> 8) % max; };
   const f = (await x.folder('Projects')).id, places = ['inbox', 'archive', 'junk', f], paths = ['INBOX', 'Archive', 'Junk', 'Projects'], removed = new Set(), end = Date.now() + 7000;
-  const person = async () => { while (Date.now() < end) { const all = await x.all(), m = all[random(all.length)]; await x.commit({ id: m.id, patch: [{ folder: places[random(4)] }, { unread: !m.unread }, { flagged: !m.flagged }][random(3)] }); await sleep(random(60)); } };
+  const person = async () => { while (Date.now() < end) { const all = await x.all(), m = all[random(all.length)], half = Number(m.subject.split(' ')[1]) % 2; await x.commit({ id: m.id, patch: [{ folder: places[random(4)] }, { unread: !m.unread }, { flagged: !m.flagged }][half ? random(3) : 1 + random(2)] }); await sleep(random(60)); } };
   const program = async () => {
     while (Date.now() < end) {
       const path = paths[random(4)];
       await c.inside(path, async () => {
         await c.noop(); if (!c.mailbox.exists) return;
-        const seq = String(1 + random(c.mailbox.exists)), what = random(5);
-        if (what < 2) await c.messageMove(seq, paths[random(4)]).catch(() => {}); else if (what === 2) await c.messageFlagsAdd(seq, ['\\Seen']); else if (what === 3) await c.messageFlagsRemove(seq, ['\\Flagged']);
-        else if (removed.size < 5) { const m = await c.fetchOne(seq, { envelope: true, uid: true }); if (m && (await c.messageDelete(String(m.uid), { uid: true }))) removed.add(m.envelope.subject); }
+        // When two programs move the same message in the same moment, Dovecot itself makes two of it. So each moves its own half.
+        const seq = String(1 + random(c.mailbox.exists)), what = random(5), its = await c.fetchOne(seq, { envelope: true, uid: true }), mine = its && Number(its.envelope.subject.split(' ')[1]) % 2 === 0;
+        if (what < 2) { if (mine) await c.messageMove(String(its.uid), paths[random(4)], { uid: true }).catch(() => {}); } else if (what === 2) await c.messageFlagsAdd(seq, ['\\Seen']); else if (what === 3) await c.messageFlagsRemove(seq, ['\\Flagged']);
+        else if (removed.size < 5 && mine && (await c.messageDelete(String(its.uid), { uid: true }))) removed.add(its.envelope.subject);
       });
       await sleep(random(50));
     }

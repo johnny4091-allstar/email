@@ -73,8 +73,9 @@ export function listMessages(state, ui) {
   const spots = ui.thread && ui.kept?.thread === ui.thread && ui.kept.place === placeOf(ui) ? ui.kept.spots : null, kept = (m) => !!spots && spots[m.id] === spotOf(m);
   if (q) {
     const groups = parseQuery(q), ctx = { ...searchCtx(state), now };
+    const found = ui.found?.ids; // apps: also mail whose text only the engine knows
     const wide = groups.flat().some((t) => !t.neg && (t.key === 'in' || t.key === 'folder'));
-    return state.messages.filter((m) => (ui.loc.account === 'all' || m.account === ui.loc.account) && (wide || !HIDDEN.includes(m.folder)) && ((pass(m) && matches(m, groups, ctx)) || kept(m)));
+    return state.messages.filter((m) => (ui.loc.account === 'all' || m.account === ui.loc.account) && ((found?.has(m.id) && pass(m)) || ((wide || !HIDDEN.includes(m.folder)) && ((pass(m) && matches(m, groups, ctx)) || kept(m)))));
   }
   const tabs = hasTabs(state, ui);
   return state.messages.filter((m) => (inLoc(m, ui.loc, now) && (!tabs || inTab(m, state, ui.tab)) && pass(m)) || kept(m));
@@ -109,7 +110,7 @@ let last = null;
 /** Conversation rows for the list pane, sorted, pinned first. With conversations switched off each message is its own row. */
 export function conversations(state, ui) {
   // The list, the command bar and the keyboard all ask for the same rows while the screen is drawn.
-  const key = [state.messages, state.accounts, state.categories, state.settings, ui.loc, ui.tab, ui.filter, ui.sort, ui.sortDir, ui.query, ui.thread, ui.kept], now = Date.now();
+  const key = [state.messages, state.accounts, state.categories, state.settings, ui.loc, ui.tab, ui.filter, ui.sort, ui.sortDir, ui.query, ui.found, ui.thread, ui.kept], now = Date.now();
   if (!last || now - last.made > 1000 || now < last.made || last.key.some((x, i) => x !== key[i])) last = { key, made: now, rows: sorted(asRows(state, listMessages(state, ui)), ui) };
   return last.rows;
 }
@@ -148,7 +149,20 @@ export function asRows(state, messages) {
 export function badge(state, loc) {
   const all = ['drafts', 'scheduled', 'snoozed'].includes(loc.folder);
   if (['sent', 'trash', 'archive', 'flagged'].includes(loc.folder)) return 0;
-  return state.messages.filter((m) => inLoc(m, loc) && (all || m.unread)).length;
+  const here = state.messages.filter((m) => inLoc(m, loc) && (all || m.unread)).length;
+  return state.counts && !loc.category && loc.folder !== 'snoozed' ? here + beyond(state, loc, all ? 'total' : 'unread') : here;
+}
+/**
+ * Apps: how many more the engine counts than are loaded. An account that is loaded completely is counted here, so the
+ * number follows at once; for the others the engine's own count arrives a moment later.
+ */
+function beyond(state, loc, what) {
+  const loaded = new Map();
+  for (const m of state.messages) if (m.folder === loc.folder) { const n = loaded.get(m.account) || { unread: 0, total: 0 }; n.total++; if (m.unread) n.unread++; loaded.set(m.account, n); }
+  return state.accounts.filter((a) => loc.account === 'all' || a.id === loc.account).reduce((sum, a) => {
+    const known = state.counts[a.id]?.[loc.folder], here = loaded.get(a.id) || { unread: 0, total: 0 };
+    return known && known.total > here.total ? sum + Math.max(0, known[what] - here[what]) : sum;
+  }, 0);
 }
 export const tabUnread = (state, ui, tab) => state.messages.filter((m) => m.unread && inLoc(m, ui.loc) && inTab(m, state, tab)).length;
 

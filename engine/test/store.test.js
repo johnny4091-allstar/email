@@ -8,14 +8,14 @@ import { openDb } from '../src/db.js';
 import { createStore } from '../src/store.js';
 
 async function setup() {
-  const host = nodeHost({ dir: mkdtempSync(join(tmpdir(), 'aero-')) }), sent = [];
-  const db = await openDb(host), store = createStore({ db, emit: (e, d) => sent.push([e, d]) });
+  const host = nodeHost({ dir: mkdtempSync(join(tmpdir(), 'aero-')) }), sent = [], logs = [];
+  const db = await openDb(host), store = createStore({ db, emit: (e, d) => sent.push([e, d]), log: (level, text) => logs.push(`${level}: ${text}`) });
   await store.firstRun();
   await store.apply([{ kind: 'add', c: 'accounts', item: { id: 'a1', email: 'alice@aurora.test', name: 'Alice', folders: [], private: { user: 'alice' } } }], { from: 'server' });
   const mail = (id, extra = {}) => ({ kind: 'add', c: 'messages', item: { id, account: 'a1', folder: 'inbox', thread: `t-${id}`, from: { name: 'Bob', email: 'bob@aurora.test' }, to: [], subject: `Subject ${id}`, date: 1000, unread: true, preview: 'hello', ...extra }, srv: { folder: 'inbox', unread: true, flagged: false, answered: false } });
   await store.apply([mail('m1'), mail('m2', { date: 2000 })], { from: 'server' });
   sent.length = 0;
-  return { host, db, store, sent, mail };
+  return { host, db, store, sent, mail, logs };
 }
 const dirty = async (db) => (await db.all('SELECT id, deleted FROM messages WHERE dirty = 1 ORDER BY id')).map((r) => r.id + (r.deleted ? '-' : ''));
 
@@ -76,4 +76,36 @@ test('the snapshot holds the newest messages of a folder and whole conversations
   assert.ok(s.messages.some((m) => m.id === 'old'), 'the older part of a visible conversation');
   assert.ok(!s.messages.some((m) => m.id === 'm1'));
   assert.equal(s.counts.a1.inbox.total, 452);
+});
+test('a text for a message that is not there is kept when it says where it belongs, and never lost without a word', async () => {
+  const { db, store, sent, logs } = await setup();
+  const draft = { account: 'a1', folder: 'drafts', from: { name: 'Alice', email: 'alice@aurora.test' }, to: [], subject: 'Plan', html: '<p>All of it</p>', date: 3000 };
+  const [change] = await store.apply([{ kind: 'set', c: 'messages', id: 'd1', patch: draft }]); // its server copy was deleted while somebody was typing
+  assert.equal((await store.message('d1')).subject, 'Plan');
+  assert.equal((await store.body('d1')).html, '<p>All of it</p>');
+  assert.deepEqual([change.op.kind, change.op.item.id, change.before, change.after.folder], ['add', 'd1', null, 'drafts'], 'the other parts hear of a new message');
+  assert.deepEqual(await dirty(db), ['d1']);
+  await store.apply([{ kind: 'set', c: 'messages', id: 'd2', patch: draft }], { from: 'engine' });
+  assert.deepEqual(sent.map(([, d]) => [d.ops[0].kind, d.ops[0].item?.id, d.ops[0].item?.html]), [['add', 'd2', undefined]], 'and so does the interface');
+  assert.deepEqual(logs, []);
+  assert.deepEqual(await store.apply([{ kind: 'set', c: 'messages', id: 'd3', patch: { html: '<p>secret words</p>', subject: 'secret' } }]), []);
+  assert.equal(logs.length, 1); assert.match(logs[0], /^warn.*text/); assert.doesNotMatch(logs[0], /secret/);
+  await store.apply([{ kind: 'set', c: 'messages', id: 'd4', patch: { unread: false } }]);
+  assert.equal(logs.length, 1, 'a flag for a message that is gone is nothing to talk about');
+});
+test('a text for a message that is about to be deleted: what the person writes brings it back, news from the server does not', async () => {
+  const { store } = await setup(), full = { account: 'a1', folder: 'inbox', subject: 'Subject m1', html: '<p>x</p>' };
+  await store.apply([{ kind: 'remove', c: 'messages', id: 'm1' }], { wait: 30000 });
+  await store.apply([{ kind: 'set', c: 'messages', id: 'm1', patch: full }], { from: 'server' });
+  assert.equal(await store.message('m1'), undefined);
+  await store.apply([{ kind: 'set', c: 'messages', id: 'm1', patch: { ...full, folder: 'drafts' } }]);
+  assert.equal((await store.message('m1')).folder, 'drafts');
+  assert.equal((await store.row('m1')).srv.folder, 'inbox', 'and the server still has it');
+});
+test('Undo of a forgotten choice for a sender works, although the choice is not there any more', async () => {
+  const { store } = await setup();
+  await store.apply([{ kind: 'set', c: 'buckets', id: 'bob@aurora.test', patch: { bucket: 'other' } }]);
+  assert.deepEqual(await store.docs('buckets'), [{ bucket: 'other', id: 'bob@aurora.test' }]);
+  await store.apply([{ kind: 'set', c: 'rules', id: 'r9', patch: { on: false } }]);
+  assert.deepEqual(await store.docs('rules'), []);
 });

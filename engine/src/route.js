@@ -4,7 +4,12 @@ export const usesGraph = (account) => account?.private?.api === 'graph';
 
 export function routeMail(ctx, imap, graph) {
   const forAccount = (a) => (usesGraph(a) ? graph : imap);
-  const forMessage = async (id) => { const m = await ctx.store.row(id); return forAccount(m && (await ctx.store.account(m.account))); };
+  /** Where a message is now. One that is being moved to another account is still in the old one. */
+  const forMessage = async (id) => {
+    const places = await ctx.db.all('SELECT f.account FROM places p JOIN folders f ON f.id = p.folder JOIN messages m ON m.id = p.message WHERE m.id = ? ORDER BY f.account = m.account DESC', [id]);
+    for (const { account } of [...places, ...(await ctx.db.all('SELECT account FROM messages WHERE id = ?', [id]))]) { const a = await ctx.store.account(account); if (a) return forAccount(a); }
+    return imap;
+  };
   return {
     append: (account, ...rest) => forAccount(account).append(account, ...rest),
     find: (account, ...rest) => forAccount(account).find(account, ...rest),

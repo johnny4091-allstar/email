@@ -82,7 +82,7 @@ export function createPull(ctx, { book, change }) {
     if (gm) for (const x of items) x.id = `m-${short(`${id}\n${x.facts.eid}`)}`;
     const direct = new Map();
     if (gm) for (const part of chunks(items.map((x) => x.id))) for (const r of await db.all(`SELECT id, msgid, json, srv, deleted, dirty FROM messages WHERE id IN (${inside(part)})`, part)) direct.set(r.id, r);
-    const every = [...new Map([...[...rows.values()].flat(), ...direct.values()].map((r) => [r.id, r])).values()], where = new Map(every.map((r) => [r.id, []]));
+    const byId = new Map([...[...rows.values()].flat(), ...direct.values()].map((r) => [r.id, r])), every = [...byId.values()], where = new Map(every.map((r) => [r.id, []]));
     for (const part of chunks([...where.keys()])) for (const p of await db.all(`SELECT p.message, p.uid, p.folder, f.path, f.uidvalidity, f.account FROM places p JOIN folders f ON f.id = p.folder WHERE p.message IN (${inside(part)})`, part)) where.get(p.message).push(p);
     for (const r of every) { r.json = JSON.parse(r.json); r.srv = r.srv ? JSON.parse(r.srv) : null; r.places = where.get(r.id); }
 
@@ -99,7 +99,8 @@ export function createPull(ctx, { book, change }) {
       return role(x) === r.json.folder || (gm && r.json.folder === 'sent' && x.facts.labels?.some((l) => SENT.test(l))) ? 3 : 0; // never on the server so far
     };
     for (const x of items) {
-      const list = [...(rows.get(x.entry.msgid) || []), ...(direct.has(x.id) ? [direct.get(x.id)] : [])].map((r) => [rate(x, r), r]).filter(([n]) => n).sort((a, b) => b[0] - a[0]);
+      const candidates = new Set([...(rows.get(x.entry.msgid) || []).map((r) => r.id), ...(direct.has(x.id) ? [x.id] : [])]); // the same row can be found both ways
+      const list = [...candidates].map((k) => byId.get(k)).map((r) => [rate(x, r), r]).filter(([n]) => n).sort((a, b) => b[0] - a[0]);
       if (list[0]?.[0] > 0) { used.add(list[0][1].id); take.push([x, list[0][1]]); } else if (list.length) { const r = list.at(-1)[1]; used.add(r.id); check.push([x, r]); } else fresh.push(x);
     }
     // Is the known one still in its old folder? Then this is a copy. If not, it moved here a moment ago.
@@ -376,7 +377,7 @@ export function createPull(ctx, { book, change }) {
       const wanted = await search(client, from > 0 ? { ...range, since: new Date(from) } : range);
       // The inbox comes first, also at Gmail where it is only a label.
       const first = gm && row.extra.all ? new Set(await search(client, { ...range, gmraw: 'in:inbox' }).catch((e) => { if (e instanceof Refused) return []; throw e; })) : new Set();
-      const recent = [...first].filter((u) => !have.has(u)).slice(-200), early = new Set(recent);
+      const within = new Set(wanted), recent = [...first].filter((u) => within.has(u) && !have.has(u)).slice(-200), early = new Set(recent);
       row.todo = [...wanted.filter((u) => !have.has(u) && !early.has(u)), ...recent].filter((u) => u < row.uidnext);
       return row.todo.length;
     },

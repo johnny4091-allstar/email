@@ -120,7 +120,12 @@ export class Line {
         return await item.job(client);
       } catch (e) {
         if (this.closed) throw new MailError('cancelled', 'The app is closing.');
-        if (client.usable) throw e instanceof MailError || e instanceof Refused ? e : explain(e, host);
+        if (client.usable) {
+          if (e instanceof MailError || e instanceof Refused) throw e;
+          // Neither the server nor the line: a mistake of our own. The person gets a plain sentence, the log gets the place.
+          if (!e?.code && !e?.responseStatus) this.ctx.log('error', `sync: ${e?.stack || e}`);
+          throw explain(e, host);
+        }
         this.drop(client);
         if (item.again && turn === 0) continue;
         throw e instanceof MailError ? e : explain(client.silent ? { code: 'ETIMEOUT' } : e?.code ? e : { code: 'NoConnection' }, host);

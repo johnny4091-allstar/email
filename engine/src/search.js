@@ -41,7 +41,6 @@ export function createLexicon({ db, log = () => {} }) {
     const fresh = ['\n', '\n'];
     touched = new Set(); state = 'loading'; runs = 0;
     try {
-      await db.run('CREATE VIRTUAL TABLE IF NOT EXISTS vocab USING fts5vocab(words, row)');
       stamp = await current();
       total = (await db.get('SELECT COUNT(*) AS n FROM messages')).n;
       let last = '';

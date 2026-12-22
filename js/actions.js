@@ -1,5 +1,7 @@
 // Everything the app can do to mail. Views call these; none of them touch the page.
-import { state, ui, setUI, setSettings, setUndone, transact, uid, accountOf, byId } from './store.js';
+import { state, ui, setUI, setSettings, setUndone, transact, remember, isSaved, uid, accountOf, byId } from './store.js';
+import { backend } from './backend.js';
+import { ask, checkMail, findMessage, loadThread, withBody } from './live.js';
 import { ROLES, asRows, conversations, threadMessages, folderAccount, folderName, inLoc, isSnoozed, keepRow, strays } from './select.js';
 import { applyRules, ruleMatches } from './rules.js';
 import { fmtWhen, fmtFull } from './lib/dates.js';
@@ -98,12 +100,22 @@ export async function trashMessage(m) {
   settleGone(rows, after);
 }
 export async function emptyFolder(loc) {
+  if (backend) return emptyEverywhere(loc);
   const name = folderName(state, loc.folder), ids = state.messages.filter((m) => m.folder === loc.folder && (loc.account === 'all' || m.account === loc.account)).map((m) => m.id);
   if (!ids.length) return toast(`${name} is already empty`);
   if (!(await confirmDialog({ title: `Empty ${name}?`, text: `${n(ids.length, 'One message', 'messages')} will be deleted for good.`, ok: 'Empty', danger: true }))) return;
   const rows = rowsWith(ids), after = leaving(rows);
   transact(`${name} emptied`, (t) => stillIn(ids, loc.folder).forEach((id) => t.remove('messages', id)));
   settleGone(rows, { ...after, ...(ui.thread && { thread: null, reading: false }) });
+}
+/** Apps: everything in the folder, also what only the server has. That cannot be undone, so the question says so. */
+async function emptyEverywhere(loc) {
+  const name = folderName(state, loc.folder), accounts = state.accounts.filter((a) => loc.account === 'all' || a.id === loc.account);
+  const count = Math.max(state.messages.filter((m) => m.folder === loc.folder && accounts.some((a) => a.id === m.account)).length, accounts.reduce((k, a) => k + (state.counts?.[a.id]?.[loc.folder]?.total || 0), 0));
+  if (!count) return toast(`${name} is already empty`);
+  if (!(await confirmDialog({ title: `Empty ${name}?`, text: `${n(count, 'One message', 'messages')} will be deleted for good, here and at your mail provider${accounts.length > 1 ? 's' : ''}. This cannot be undone.`, ok: 'Empty', danger: true }))) return;
+  if (ui.loc.folder === loc.folder) setUI({ thread: null, reading: false, picked: [] });
+  if (await ask('emptyFolder', { accounts: accounts.map((a) => a.id), folder: loc.folder })) toast(`${name} emptied`, { icon: 'check' });
 }
 const isBlocked = (email) => state.blocked.some((b) => low(b.id) === low(email));
 /**
@@ -132,8 +144,17 @@ export function notJunk(rows) {
   });
   settle(after);
 }
+/** Apps: a change to all mail on the device, also what is not loaded. The engine makes it, and Undo takes it back. */
+async function overAll(method, params, label, none) {
+  const r = await ask(method, params), ids = new Set((r?.ops || []).filter((o) => o.c === 'messages').map((o) => o.id));
+  if (!r) return null;
+  if (r.ops.length) remember(label(ids.size), r.ops); else if (none) toast(none);
+  if (ui.thread && !conversations(state, ui).some((c) => c.id === ui.thread || c.thread === ui.thread) && threadMessages(state, ui.thread, ui.loc).some((m) => ids.has(m.id))) setUI({ thread: null, reading: false });
+  return r;
+}
 /** Outlook's Sweep: tidy everything from one sender. mode: 'all' | 'keep' (latest only) | 'archive' */
 export function sweep(sender, mode) {
+  if (backend) return overAll('sweep', { email: low(sender.email), mode }, (k) => `${n(k, 'One message', 'messages')} from ${sender.name || sender.email} ${mode === 'archive' ? 'archived' : 'deleted'}`, `Nothing else from ${sender.name || sender.email} in the inbox`);
   const from = state.messages.filter((m) => inLoc(m, { account: 'all', folder: 'inbox' }) && low(m.from.email) === low(sender.email)).sort((a, b) => b.date - a.date);
   const ids = (mode === 'keep' ? from.slice(1) : from).map((m) => m.id);
   if (!ids.length) return toast(`Nothing else from ${sender.name || sender.email} in the inbox`);
@@ -141,7 +162,15 @@ export function sweep(sender, mode) {
   transact(`${n(ids.length, 'One message', 'messages')} from ${sender.name || sender.email} ${mode === 'archive' ? 'archived' : 'deleted'}`, (t) => ids.forEach((id) => t.set('messages', id, mode === 'archive' ? { folder: 'archive', snoozedUntil: null } : toTrash(id))));
   settleGone(rows, after);
 }
-export function unsubscribe(m) {
+export async function unsubscribe(m) {
+  if (backend) {
+    const who = m.from.name || m.from.email;
+    if (!(await confirmDialog({ title: `Unsubscribe from ${who}?`, text: 'The app tells the sender to take you off this mailing list. They will learn that your address is in use.', ok: 'Unsubscribe' }))) return;
+    const r = await ask('unsubscribe', { message: m.id });
+    if (r?.done) return toast(`Unsubscribed from ${who}. It can take a few days until the last message.`, { icon: 'check' });
+    if (r?.url && (await confirmDialog({ title: 'Finish on the web page', text: `${who} takes you off the list on this page: ${new URL(r.url).hostname}. It opens in your browser.`, ok: 'Open the page' }))) window.open(r.url, '_blank', 'noopener,noreferrer');
+    return;
+  }
   transact(`Unsubscribed from ${m.from.name}`, (t) => state.messages.filter((x) => x.from.email === m.from.email).forEach((x) => t.set('messages', x.id, { unsubscribed: true })));
 }
 
@@ -168,8 +197,12 @@ export function toggleCategory(rows, cat) {
   transact(has ? 'Category removed' : 'Category added', (t) => ids.forEach((id) => { const c = msg(id).categories || []; t.set('messages', id, { categories: has ? c.filter((x) => x !== cat) : [...new Set([...c, cat])] }); }), { quiet: true });
 }
 /** Focused or Other. With always, mail from the same senders follows from now on, also what arrives later. */
-export function moveBucket(rows, bucket, always = false) {
+export async function moveBucket(rows, bucket, always = false) {
   const ids = messagesOf(rows), after = leaving(rows), senders = new Set(ids.map((id) => low(msg(id).from.email)).filter((email) => !isMine(email)));
+  if (backend && always && senders.size) {
+    if (await overAll('alwaysTo', { emails: [...senders], bucket }, () => `Always moving to ${bucket === 'other' ? 'Other' : 'Focused'}`)) settleGone(rows, after);
+    return;
+  }
   const all = always ? [...new Set([...ids, ...state.messages.filter((m) => senders.has(low(m.from.email))).map((m) => m.id)])] : ids;
   transact(`${always ? 'Always moving' : 'Moved'} to ${bucket === 'other' ? 'Other' : 'Focused'}`, (t) => {
     all.forEach((id) => t.set('messages', id, { bucket }));
@@ -191,10 +224,12 @@ export function openThread(id) {
   setUI({ thread: id, reading: true, view: 'mail', kept: row ? keepRow(ui, id, row.messages) : null });
   const ids = (row ? row.messages : threadMessages(state, id, ui.loc)).filter((m) => m.unread).map((m) => m.id);
   if (ids.length) transact(null, (t) => ids.forEach((x) => t.set('messages', x, { unread: false })));
+  if (backend) loadThread(row?.thread || msg(id)?.thread || id);
 }
 /** Show one message from anywhere in the app: switches to its account and folder. */
 export function revealMessage(messageId) {
   const m = msg(messageId);
+  if (!m && backend) return findMessage(messageId).then((found) => (found ? revealMessage(messageId) : toast('That message is no longer here')));
   if (!m) return toast('That message is no longer here');
   setUI({ view: 'mail', query: '', before: null, filter: 'all', picked: [], loc: { account: ui.loc.account === 'all' ? 'all' : m.account, folder: isSnoozed(m) ? 'snoozed' : m.folder }, tab: state.settings.inboxStyle === 'tabs' ? m.tab || 'primary' : m.bucket || 'focused' });
   openThread(state.settings.conversations ? m.thread : m.id);
@@ -298,15 +333,20 @@ function redirect(c, m, kind) {
   requestAnimationFrame(() => document.querySelector('.compose.inline [contenteditable="true"]')?.focus());
   return c.id;
 }
-export function reply(m, all = false) {
+/** Go on with the message and its text. In the apps the text may still be with the mail server. */
+const having = (m, then) => (backend && m.html == null ? withBody(m).then((full) => full && then(full)) : then(m));
+export const reply = (m, all = false) => having(m, (x) => startReply(x, all));
+export const forward = (m) => having(m, startForward);
+export const editDraft = (m) => having(m, openDraft);
+function startReply(m, all) {
   const kind = all ? 'replyAll' : 'reply', open = ui.composers.find((c) => c.mode === 'inline' && c.draft.replyTo === m.id && ['reply', 'replyAll'].includes(c.draft.kind));
   if (open) return redirect(open, m, kind);
   return openCompose({ account: m.account, ...replyPeople(m, kind), subject: `Re: ${strip(m.subject)}`, thread: m.thread, replyTo: m.id, kind, mode: 'inline', quote: quoteHtml(m) });
 }
-export function forward(m) {
+function startForward(m) {
   return openCompose({ account: m.account, subject: `Fwd: ${strip(m.subject)}`, thread: m.thread, replyTo: m.id, kind: 'forward', mode: 'inline', attachments: m.attachments || [], quote: quoteHtml(m, true) });
 }
-export function editDraft(m) {
+function openDraft(m) {
   const open = ui.composers.find((c) => c.draft.id === m.id);
   if (open) return setUI({ composers: ui.composers.map((c) => (c === open && c.mode !== 'max' ? { ...c, mode: 'open' } : c)) });
   setUI({ composers: [...ui.composers, { id: uid('c'), mode: 'open', initial: null, draft: { cc: [], bcc: [], attachments: [], kind: 'new', importance: 'normal', ...m } }] });
@@ -316,6 +356,7 @@ export const patchComposer = (id, patch) => setUI({ composers: ui.composers.map(
 const asMessage = (d, extra) => ({ ...d, from: { name: accountOf(d.account).name, email: accountOf(d.account).email }, thread: d.thread || `t-${d.id}`, date: Date.now(), unread: false, categories: d.categories || [], ...extra });
 /** Autosave. Silent and not undoable. */
 export function saveDraft(composerId, draft) {
+  if (draft.html == null) return; // its text never got here: saving it would empty the message
   patchComposer(composerId, { draft });
   const m = asMessage(draft, { folder: 'drafts' });
   transact(null, (t) => (msg(m.id) ? t.set('messages', m.id, m) : t.add('messages', m)));
@@ -335,7 +376,7 @@ export function closeCompose(id, { discard = false } = {}) {
     if (saved) transact(discard ? 'Draft discarded' : null, (t) => t.remove('messages', c.draft.id));
   } else if (c.initial === null && saved && ['to', 'cc', 'bcc', 'subject', 'html', 'attachments', 'importance', 'account'].every((k) => JSON.stringify(saved[k]) === JSON.stringify(c.draft[k]))) {
     // A draft that was opened and left as it was.
-  } else { saveDraft(id, c.draft); toast('Saved to Drafts'); }
+  } else { saveDraft(id, c.draft); toast(isSaved() ? 'Saved to Drafts' : 'This draft is not saved yet'); }
   setUI({ composers: ui.composers.filter((x) => x.id !== id) });
 }
 /** Send, or schedule when `at` is given. Sending waits for the undo delay chosen in settings. */
@@ -355,11 +396,12 @@ export function cancelScheduled(m) {
   transact('Moved back to Drafts', (t) => t.set('messages', m.id, { folder: 'drafts', sendAt: null }));
   editDraft(msg(m.id));
 }
-export function sendNow(m) { transact(null, (t) => t.set('messages', m.id, { folder: 'outbox', sendAt: Date.now() })); tick(); }
+export function sendNow(m) { if (backend && !navigator.onLine) toast('You are offline. It goes out when you are back online.', { icon: 'send' }); transact(null, (t) => t.set('messages', m.id, { folder: 'outbox', sendAt: Date.now() })); tick(); }
 
 // --- time and arriving mail ---------------------------------------------------------------------
 /** Called every few seconds by main.js: sends what is due and wakes snoozed mail. */
 export function tick() {
+  if (backend) return; // the engine sends, and wakes snoozed mail, also while no window is open
   const now = Date.now();
   const due = state.messages.filter((m) => (m.folder === 'outbox' || m.folder === 'scheduled') && m.sendAt <= now);
   if (due.length) {
@@ -397,16 +439,27 @@ export function receive(mail) {
 }
 /** Run one rule over the mail already in the inbox. Returns how many messages it changed. */
 export function runRule(rule) {
+  if (backend) return runRuleEverywhere(rule);
   const found = state.messages.filter((m) => m.folder === 'inbox' && ruleMatches(m, rule));
   const hits = found.map((m) => [m, byRules(m, [{ ...rule, on: true }])]).filter(([m, p]) => p && Object.entries(p).some(([k, v]) => JSON.stringify(m[k] ?? (k === 'bucket' ? 'focused' : undefined)) !== JSON.stringify(v)));
   if (hits.length) transact(`Rule applied to ${n(hits.length, 'one message', 'messages')}`, (t) => hits.forEach(([m, p]) => t.set('messages', m.id, p)));
   else toast(!found.length ? 'No message in the inbox matches this rule' : found.length === 1 ? 'The message that matches is already sorted this way' : `The ${found.length} messages that match are already sorted this way`);
   return hits.length;
 }
+async function runRuleEverywhere(rule) {
+  const busy = setTimeout(() => toast('Going through the inbox', { icon: 'filter', ms: 4000 }), 500);
+  const r = await overAll('runRule', { rule }, (k) => `Rule applied to ${n(k, 'one message', 'messages')}`);
+  clearTimeout(busy);
+  if (!r) return 0;
+  if (r.unknown) toast(`${n(r.unknown, 'One message', 'messages')} could not be read, so the rule left ${r.unknown === 1 ? 'it' : 'them'} alone`, { icon: 'info', ms: 9000 });
+  else if (!r.ops.length) toast(!r.matched ? 'No message in the inbox matches this rule' : r.matched === 1 ? 'The message that matches is already sorted this way' : `The ${r.matched} messages that match are already sorted this way`);
+  return r.ops.length;
+}
 let arrivals = () => [];
 export const setArrivals = (f) => { arrivals = f; };
 /** Check for mail. The preview has a few messages waiting so arriving mail, rules and notifications can be tried. */
 export function sync({ quiet = false } = {}) {
+  if (backend) return checkMail({ quiet });
   if (ui.syncing) return;
   setUI({ syncing: true });
   setTimeout(() => {

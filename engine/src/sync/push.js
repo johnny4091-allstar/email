@@ -149,7 +149,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }
         try { to = await folders.need(client, id, target); } catch (e) { if (!(e instanceof Refused)) throw e; }
         if (!to) { note(state, `folder ${target}`, rows.length, () => 'A folder does not exist on the mail server any more, so the messages were put back.'); return back(rows); }
       }
-      if (to === row) return change(rows.map((r) => srvOnly(r.id, { folder: row.ui })));
+      if (to === row && !row.extra.all) return change(rows.map((r) => srvOnly(r.id, { folder: row.ui })));
       const refuse = async (part, e) => {
         if (['TRYCREATE', 'NONEXISTENT'].includes(e.code) && !state.folders) { state.folders = true; part.forEach((r) => state.held.add(r.id)); return later(state, part, 3000); } // the folder is gone: look at the list of folders first
         await back(part);

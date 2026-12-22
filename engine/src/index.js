@@ -11,6 +11,7 @@ import { createContent } from './content.js';
 import { createPlanner } from './planner/index.js';
 import { createArrivals } from './arrivals.js';
 import { createSearch } from './search.js';
+import { createBulk } from './bulk.js';
 
 /**
  * Every part is made by a function that takes `ctx` and returns any of:
@@ -29,9 +30,11 @@ import { createSearch } from './search.js';
  */
 export async function createEngine(host) {
   const listeners = new Set(), lock = keyedLock(), parts = {}, states = new Map();
+  const gone = new Set(); // accounts that were removed, or are being removed right now
   let countTimer, stopped = false;
-  const emit = (event, data) => { if (!stopped) listeners.forEach((fn) => fn(event, data)); };
-  const db = await openDb(host), store = createStore({ db, emit });
+  let seen = 0; // the last delivery of the interface that is saved: whoever gets a patch can tell what is older than their own changes
+  const emit = (event, data) => { if (!stopped) listeners.forEach((fn) => fn(event, event === 'patch' ? { ...data, seen } : data)); };
+  const db = await openDb(host), store = createStore({ db, emit, log: (level, text) => host.log(level, text) });
   await store.firstRun();
 
   const recount = () => { clearTimeout(countTimer); countTimer = setTimeout(async () => { if (!stopped) emit('counts', await store.counts()); }, 200); };
@@ -39,14 +42,15 @@ export async function createEngine(host) {
     host, db, store, emit, lock, parts,
     log: (level, text) => host.log(level, text),
     async change(ops, { from = 'server', wait } = {}) {
-      const changes = await store.apply(ops, { from, wait });
+      // An answer that comes late must not bring back mail of an account that was removed.
+      const changes = await store.apply(gone.size ? ops.filter((op) => op.kind !== 'add' || !gone.has(op.item.account)) : ops, { from, wait });
       if (changes.some((x) => x.op.c === 'messages')) recount();
       if (from === 'engine' && changes.length) await tell(changes);
       return changes;
     },
     status(account, state, text = '', progress = null) {
       const now = JSON.stringify([state, text, progress]);
-      if (states.get(account)?.key === now) return;
+      if (states.get(account)?.key === now || gone.has(account)) return;
       states.set(account, { key: now, account, state, text, progress });
       emit('status', { account, state, text, progress });
     },
@@ -60,13 +64,15 @@ export async function createEngine(host) {
   parts.sync = routeMail(ctx, createSync(ctx), createGraph(ctx));
   parts.planner = createPlanner(ctx);
   parts.search = createSearch(ctx);
+  parts.bulk = createBulk(ctx);
 
   const methods = {
-    async init() { return { ...(await store.snapshot()), status: [...states.values()].map(({ key: _, ...s }) => s), platform: host.platform, version: host.version }; },
+    async init() { seen = 0; return { ...(await store.snapshot()), status: [...states.values()].map(({ key: _, ...s }) => s), platform: host.platform, version: host.version }; },
     /** The interface changed something. It is saved before this answers. */
-    commit: ({ ops }) => lock('commit', async () => {
+    commit: ({ ops, n = 0 }) => lock('commit', async () => {
       // Deleting for good waits half a minute, so Undo can still bring the message back.
       const changes = await store.apply(ops, { from: 'ui', wait: 30000 });
+      seen = n || seen;
       if (changes.some((x) => x.op.c === 'messages')) recount();
       await tell(changes);
       return { ok: true };
@@ -76,28 +82,38 @@ export async function createEngine(host) {
       const results = await Promise.all(all.map((a) => lock(`sync:${a.id}`, async () => {
         ctx.status(a.id, 'syncing', 'Checking for mail');
         try {
-          await parts.outbox.syncAccount?.(a, { reason });
-          await parts.sync.syncAccount(a, { reason });
-          await parts.planner.syncAccount?.(a, { reason });
-          await parts.arrivals.syncAccount?.(a, { reason });
+          for (const p of [parts.outbox, parts.sync, parts.content, parts.planner, parts.arrivals]) if (!gone.has(a.id)) await p.syncAccount?.(a, { reason });
           ctx.status(a.id, 'idle');
           return true;
-        } catch (e) { ctx.fail(a.id, e); return false; }
+        } catch (e) { ctx.fail(a.id, e); return gone.has(a.id); }
       })));
       return { ok: results.every(Boolean) };
     },
     async removeAccount({ id }) {
       const a = await store.account(id);
       if (!a) return { ok: true };
-      for (const p of [parts.sync, parts.outbox, parts.planner, parts.arrivals, parts.content, parts.accounts]) await p.removeAccount?.(a);
-      await db.run(
-        ['DELETE FROM words WHERE rowid IN (SELECT n FROM messages WHERE account = ?)', [id]],
-        ...['bodies', 'files', 'places'].map((t) => [`DELETE FROM ${t} WHERE message IN (SELECT id FROM messages WHERE account = ?)`, [id]]),
-        ['DELETE FROM messages WHERE account = ?', [id]], ['DELETE FROM folders WHERE account = ?', [id]], ['DELETE FROM accounts WHERE id = ?', [id]]);
-      states.delete(id); recount();
+      gone.add(id);
+      try {
+        await parts.sync.removeAccount(a); // cuts off a pass that is running: the first one can take many minutes
+        await lock(`sync:${id}`, async () => { // now it has ended, and what it still wrote goes as well
+          if (!(await store.account(id))) return;
+          for (const p of [parts.sync, parts.outbox, parts.planner, parts.arrivals, parts.content, parts.accounts]) await p.removeAccount?.(a);
+          await lock('commit', () => erase(id));
+        });
+      } catch (e) { gone.delete(id); throw e; }
       return { ok: true };
     },
   };
+  async function erase(id) {
+    const mail = await db.all('SELECT id FROM messages WHERE account = ? AND deleted = 0', [id]);
+    await db.run(
+      ['DELETE FROM words WHERE rowid IN (SELECT n FROM messages WHERE account = ?)', [id]],
+      ...['bodies', 'files', 'places'].map((t) => [`DELETE FROM ${t} WHERE message IN (SELECT id FROM messages WHERE account = ?)`, [id]]),
+      ['DELETE FROM messages WHERE account = ?', [id]], ['DELETE FROM folders WHERE account = ?', [id]]);
+    if (mail.length) emit('patch', { ops: mail.map((m) => ({ kind: 'remove', c: 'messages', id: m.id })) });
+    await ctx.change([{ kind: 'remove', c: 'accounts', id }], { from: 'engine' });
+    states.delete(id); recount();
+  }
   ctx.sync = methods.sync;
   /** Turn an error into the state the person sees for this account. */
   ctx.fail = (account, e) => {
@@ -129,6 +145,12 @@ export async function createEngine(host) {
       if (!background) for (const p of Object.values(parts)) await p.start?.();
       return methods.sync({ reason: background ? 'background' : 'start' });
     },
-    async stop() { for (const p of Object.values(parts).reverse()) await p.stop?.(); clearTimeout(countTimer); stopped = true; },
+    /** The outbox goes before the connections it may still need, and those before what takes in the mail that is on its way. */
+    async stop() {
+      const names = Object.keys(parts).reverse().filter((x) => x !== 'outbox');
+      names.splice(names.indexOf('sync'), 0, 'outbox');
+      for (const name of names) try { await parts[name].stop?.(); } catch (e) { host.log('error', `stopping ${name}: ${e?.stack || e}`); }
+      clearTimeout(countTimer); stopped = true;
+    },
   };
 }

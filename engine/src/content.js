@@ -155,7 +155,6 @@ export function createContent(ctx) {
   async function getFile(message, ref, more) {
     const { row, meta } = await describe(message, ref, more);
     if (!meta) { // chosen a moment ago, its draft is not saved yet
-      await files.ready();
       const c = await db.get("SELECT * FROM cache WHERE att = ? AND kind = 'attach'", [ref]), bytes = c && (await files.read(c.file));
       if (!bytes) throw lost();
       return { meta: { id: ref, name: c.name, type: c.type, size: bytes.length }, bytes, file: c.file };
@@ -272,7 +271,7 @@ export function createContent(ctx) {
     }
     if (!/^https?:/i.test(src)) return null;
     // A web picture the person has already looked at goes along; others stay a link, so sending fetches nothing.
-    const file = (await files.ready(), await db.get("SELECT file, type FROM cache WHERE file = ? AND kind = 'picture'", [await pictureName(src)])), bytes = file && (await files.read(file.file));
+    const file = await db.get("SELECT file, type FROM cache WHERE file = ? AND kind = 'picture'", [await pictureName(src)]), bytes = file && (await files.read(file.file));
     return bytes ? { type: file.type, bytes } : null;
   }
   async function attachedFile(id, a) {
@@ -381,7 +380,6 @@ export function createContent(ctx) {
       /** A picture from the web that the person allowed: { type, size, data }. Kept on the device, so the sender learns of it once. */
       async remotePicture({ url }) {
         const file = await pictureName(url), show = ({ type, bytes }) => ({ type, size: bytes.length, data: toBase64(bytes) });
-        await files.ready();
         return lock(`picture:${file}`, async () => {
           const have = await db.get("SELECT type FROM cache WHERE file = ? AND kind = 'picture'", [file]), bytes = have && (await files.read(file));
           if (bytes) return show({ type: have.type, bytes });

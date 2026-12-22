@@ -2,7 +2,8 @@
 import { html, render } from '../vendor/preact-htm.js';
 import { boot, reset, state, ui, setUI, useApp, setToaster, exportState, flush, undo } from './store.js';
 import { Icon, IconBtn, Avatar, Layers, toast, openMenu, confirmDialog, layersOpen, useEffect, useRef } from './lib/ui.js';
-import { sampleState, sampleArrivals } from './data/sample.js';
+import { backend, shell } from './backend.js';
+import * as live from './live.js';
 import { startSky } from './lib/sky.js';
 import * as act from './actions.js';
 import { conversations, badge } from './select.js';
@@ -13,6 +14,7 @@ import { PeopleView } from './views/people.js';
 import { TodoView } from './views/todo.js';
 import { openSettings } from './views/settings.js';
 import { openAddAccount } from './views/accounts.js';
+import { Welcome } from './views/welcome.js';
 import { openShortcuts, openPalette, keyAction } from './views/keys.js';
 
 const VIEWS = [
@@ -25,7 +27,7 @@ export const showView = (id) => setUI({ view: id, drawer: false });
 
 async function startAgain() {
   const ok = await confirmDialog({ title: 'Start again with sample mail?', text: 'Your messages, drafts, accounts, rules and settings in this browser are replaced with the sample. This cannot be undone.', ok: 'Start again', danger: true });
-  if (ok) { reset(sampleState); toast('Sample mail restored'); }
+  if (ok) { reset((await import('./data/sample.js')).sampleState); toast('Sample mail restored'); }
 }
 function accountMenu(e) {
   openMenu(e, [
@@ -34,8 +36,7 @@ function accountMenu(e) {
     '-',
     { label: 'Add account', icon: 'plus', onClick: () => openAddAccount() },
     { label: 'Manage accounts', icon: 'settings-2', onClick: () => openSettings('accounts') },
-    '-',
-    { label: 'Start again with sample mail', icon: 'history', onClick: startAgain },
+    ...(backend ? [] : ['-', { label: 'Start again with sample mail', icon: 'history', onClick: startAgain }]),
   ], { label: 'Accounts', alignEnd: true });
 }
 
@@ -47,24 +48,26 @@ function Sky({ lit }) {
 }
 
 function App() {
-  const { ui, state } = useApp();
+  const { ui, state } = useApp(), busy = backend ? live.isChecking() : ui.syncing;
   const View = (VIEWS.find((v) => v.id === ui.view) || VIEWS[0]).view;
   const unread = badge(state, { account: 'all', folder: 'inbox' });
   useEffect(() => {
     const look = state.settings.look;
     if (look === 'system') delete document.documentElement.dataset.look; else document.documentElement.dataset.look = look;
+    shell?.shell?.look?.(look);
   }, [state.settings.look]);
   useEffect(() => { document.title = unread ? `Aerogram mail (${unread})` : 'Aerogram mail'; }, [unread]);
   // The address follows the view, whichever part of the app changed it.
   useEffect(() => { if (location.hash.slice(1) !== ui.view && (location.hash || ui.view !== 'mail')) location.hash = ui.view; }, [ui.view]);
+  if (!state.accounts.length) return html`<${Sky} /><div class="app none"><${Welcome} /></div><${Layers} />`;
   const nav = matchMedia('(max-width: 1079px)').matches ? { drawer: !ui.drawer } : null;
-  return html`<${Sky} lit=${ui.syncing} /><div class="app" data-view=${ui.view}>
+  return html`<${Sky} lit=${busy} /><div class="app" data-view=${ui.view}>
     <header class="bar">
       <${IconBtn} n="menu" label="Show or hide folders" onClick=${() => (nav ? setUI(nav) : act.toggleSide())} />
       <div class="brand"><${Mark} /><b>Aerogram</b></div>
       <div class="find"><${SearchBox} /></div>
       <div class="tools">
-        <${IconBtn} n="refresh-cw" label="Check for mail" kbd="F9" cls=${ui.syncing && 'spin'} onClick=${() => act.sync()} />
+        <${IconBtn} n="refresh-cw" label="Check for mail" kbd="F9" cls=${busy && 'spin'} onClick=${() => act.sync()} />
         <${IconBtn} n="settings" label="Preferences" onClick=${() => openSettings()} />
         <button type="button" class="me" aria-label="Accounts" title="Accounts" onClick=${accountMenu}><${Avatar} person=${{ name: state.accounts[0].name, email: state.accounts[0].email, color: '#63f0b4' }} size=${32} /></button>
       </div>
@@ -81,16 +84,22 @@ function App() {
 }
 
 // --- start --------------------------------------------------------------------------------------
-{
-  const names = VIEWS.map((v) => v.id);
-  const route = () => { const h = location.hash.slice(1); if (names.includes(h) && h !== ui.view) setUI({ view: h }); };
-  const draw = () => {
-    // Open the first conversation so a wide window starts with something to read.
-    if (!matchMedia('(max-width: 639px)').matches && state.settings.readingPane !== 'off') { const first = conversations(state, ui)[0]; if (first) { act.openThread(first.id); setUI({ view: names.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'mail' }); } }
-    const root = document.getElementById('app');
-    root.textContent = '';
-    render(html`<${App} />`, root);
-  };
+const names = VIEWS.map((v) => v.id), phone = () => matchMedia('(max-width: 639px)').matches;
+const route = () => { const h = location.hash.slice(1); if (names.includes(h) && h !== ui.view) setUI({ view: h }); };
+function draw() {
+  // Open the first conversation so a wide window starts with something to read. In the apps it stays unread until the person chooses it.
+  if (!backend && !phone() && state.settings.readingPane !== 'off') { const first = conversations(state, ui)[0]; if (first) { act.openThread(first.id); setUI({ view: names.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'mail' }); } }
+  const root = document.getElementById('app');
+  root.textContent = '';
+  render(html`<${App} />`, root);
+}
+function listen() {
+  addEventListener('hashchange', route);
+  addEventListener('keydown', (e) => { if (!layersOpen() && state.accounts.length) keyAction(e, { showView, openSettings, undo: () => { const l = undo(); toast(l ? `Undone: ${l}` : 'Nothing to undo', { ms: 2500 }); } }); });
+}
+/** The preview: sample mail, kept in this browser. */
+async function preview() {
+  const { sampleState, sampleArrivals } = await import('./data/sample.js');
   const start = (carried) => {
     boot(sampleState, carried);
     setToaster(toast);
@@ -105,8 +114,7 @@ function App() {
       draw();
       toast('The saved copy could not be read, so this is the sample mail again', { icon: 'triangle-alert', ms: 12000 });
     }
-    addEventListener('hashchange', route);
-    addEventListener('keydown', (e) => { if (!layersOpen()) keyAction(e, { showView, openSettings, undo: () => { const l = undo(); toast(l ? `Undone: ${l}` : 'Nothing to undo', { ms: 2500 }); } }); });
+    listen();
     addEventListener('pagehide', flush);
     setInterval(() => { act.tick(); checkReminders(); }, 5000);
     setTimeout(() => act.sync({ quiet: true }), 45000);
@@ -117,3 +125,25 @@ function App() {
   hot?.snapshot?.(() => exportState());
   if (hot?.ready) hot.ready(start); else start(hot?.data);
 }
+/** The Windows and Android apps: real accounts, kept by the engine. */
+async function app() {
+  setToaster(toast);
+  const person = (p) => (typeof p === 'string' ? { name: '', email: p } : p);
+  try {
+    await live.start({
+      open: ({ message, event, start }) => { if (message) act.revealMessage(message); else if (event) setUI({ view: 'calendar', eventId: event, ...(start && { calDate: start }) }); },
+      compose: ({ to = [], cc = [], bcc = [], subject = '', body = '', attachments = [] }) => { if (state.accounts.length) act.openCompose({ to: to.map(person), cc: cc.map(person), bcc: bcc.map(person), subject, attachments, ...(body && { body: act.textHtml(body) }) }); else toast('Add an account first, then you can write.'); },
+    });
+  } catch (error) {
+    console.error(error);
+    const root = document.getElementById('app');
+    root.innerHTML = '<div class="boot"><p></p><button type="button" class="btn line"><span>Try again</span></button></div>';
+    root.querySelector('p').textContent = `Your mailboxes could not be opened. ${live.reasonOf(error)}`;
+    root.querySelector('button').onclick = () => { location.reload(); };
+    return;
+  }
+  document.documentElement.dataset.platform = shell.platform;
+  route(); draw(); listen();
+  setInterval(() => setUI({}), 60000); // times such as "5 minutes ago", and snoozed mail that is due
+}
+if (backend) app(); else preview();

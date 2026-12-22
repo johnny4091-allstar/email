@@ -20,7 +20,7 @@ const DEFAULTS = {
   calendars: [{ id: 'cal-device', account: null, name: 'On this device', color: '#0b7458', visible: true }],
 };
 
-export function createStore({ db, emit }) {
+export function createStore({ db, emit, log = () => {} }) {
   const lock = keyedLock();
   const column = (m) => [m.account, m.folder, m.thread ?? null, m.date || Date.now(), m.unread ? 1 : 0, m.flagged ? 1 : 0, m.pinned ? 1 : 0, m.snoozedUntil || null, m.sendAt || null, m.msgid ?? null];
   const light = (m) => { const x = { ...m }; for (const k of HEAVY) delete x[k]; return x; };
@@ -93,7 +93,17 @@ export function createStore({ db, emit }) {
     const words = (m, body) => { // rewrite the search entry of one message
       sql.push(['DELETE FROM words WHERE rowid = (SELECT n FROM messages WHERE id = ?)', [m.id]], ['INSERT INTO words (rowid, subject, people, text, files) SELECT n, ?, ?, COALESCE(?, (SELECT text FROM bodies WHERE message = ?), ?), ? FROM messages WHERE id = ?', [m.subject || '', peopleText(m), body ?? null, m.id, m.preview || '', filesText(m), m.id]]);
     };
-    for (const op of ops) {
+    /** Somebody is still writing in a message that disappeared meanwhile. The text must not disappear with it. */
+    const kept = async (op) => {
+      const old = await load(op.id);
+      if (old && !(old.deleted && wish)) return op;
+      if (op.patch.account && op.patch.folder) return { kind: 'add', c: 'messages', item: { date: Date.now(), ...op.patch, id: op.id }, ...(op.srv !== undefined && { srv: op.srv }) };
+      log('warn', 'store: a text came for a message that is not there');
+      return op;
+    };
+    for (const asked of ops) {
+      let op = asked;
+      if (op.c === 'messages' && op.kind === 'set' && (op.patch.html ?? op.patch.text) != null) op = await kept(op);
       const { kind, c } = op;
       if (c === 'messages') {
         const id = op.id ?? op.item.id, old = await load(id);
@@ -143,7 +153,7 @@ export function createStore({ db, emit }) {
           done.push({ op, before: old.json, after: null });
           continue;
         }
-        if (kind === 'set' && (!old || old.deleted)) continue;
+        if (kind === 'set' && (!old || old.deleted) && c !== 'buckets') continue; // Undo may set a choice for a sender that was forgotten
         const before = old?.json ?? null, after = { ...(before || {}), ...(kind === 'add' ? op.item : op.patch), id };
         const remote = op.remote !== undefined ? op.remote : old?.remote ?? null, dirty = wish ? 1 : 0;
         sql.push(['INSERT INTO docs (c, id, pos, json, remote, dirty, deleted) VALUES (?, ?, (SELECT COALESCE(MAX(pos), 0) + 1 FROM docs WHERE c = ?), ?, ?, ?, 0) ON CONFLICT (c, id) DO UPDATE SET json = excluded.json, remote = excluded.remote, dirty = excluded.dirty, deleted = 0', [c, id, c, JSON.stringify(after), remote && JSON.stringify(remote), dirty]]);

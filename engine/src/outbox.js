@@ -38,9 +38,8 @@ export function createOutbox(ctx) {
   const gone = new Map();   // id -> { item, html, text, at, next }: what went out during this run of the app
   const guard = new Map();  // id -> a copy of what waits here, in case something else removes it
   const touched = new Map(), paused = new Map(), copies = new Map(), told = new Set(), own = new Set();
-  let live = false, stopped = false, timer = null, made = null;
+  let live = false, stopped = false, timer = null;
 
-  const ready = () => (made ??= db.run('CREATE INDEX IF NOT EXISTS messages_sending ON messages (sending) WHERE sending IS NOT NULL').catch((e) => { made = null; throw e; }));
   const oops = (what, e) => { if (!stopped) ctx.log('error', `${what}: ${e instanceof MailError ? e.code : e?.stack || e}`); };
   /** Reading a row and writing it back must not mix with a change by the person. Never call this from onCommit: it holds this lock. */
   const write = (job) => lock('commit', job);
@@ -79,7 +78,6 @@ export function createOutbox(ctx) {
   }
   async function round() {
     try {
-      await ready();
       await protect();
       // Not awaited: a slow account must not hold up the others.
       for (const a of await store.accounts()) { once(`send:${a.id}`, () => sendAll(a.id)); once(`draft:${a.id}`, () => saveAll(a.id)); once(`rest:${a.id}`, () => finishAll(a.id)); once(`tidy:${a.id}`, () => tidy(a)); }
@@ -104,7 +102,6 @@ export function createOutbox(ctx) {
   async function woken({ keys } = {}) {
     if (stopped || (keys && !keys.includes('outbox'))) return;
     try {
-      await ready();
       for (const { id } of await store.accounts()) { await once(`send:${id}`, () => sendAll(id)); await once(`rest:${id}`, () => finishAll(id)); }
     } catch (e) { oops('outbox', e); }
     await alarm().catch((e) => oops('outbox', e));
@@ -334,7 +331,6 @@ export function createOutbox(ctx) {
 
   // --- after sending, and after an accident -----------------------------------------------------------------------
   async function finishAll(accountId) {
-    await ready();
     const rows = await db.all("SELECT id, folder, sending, json FROM messages WHERE sending IS NOT NULL AND sending != 'draft' AND account = ? AND deleted = 0", [accountId]), account = await store.account(accountId);
     if (!account) return;
     await db.run(["UPDATE messages SET sending = NULL WHERE deleted = 1 AND sending = 'sent' AND account = ?", [accountId]]);
@@ -490,7 +486,6 @@ export function createOutbox(ctx) {
   /** Large files are not sent again after every sentence. */
   const quietFor = (m) => { const size = (m.attachments || []).reduce((n, a) => n + (a.size || 0), 0); return pace.quiet * (size > 5e6 ? 24 : size > 1e6 ? 6 : 1); };
   async function saveAll(accountId, { now = false } = {}) {
-    await ready();
     if (!host.online()) return;
     for (const r of await db.all("SELECT id, json FROM messages WHERE sending = 'draft' AND account = ? AND deleted = 0 AND folder = 'drafts'", [accountId])) {
       const t = touched.get(r.id), quiet = quietFor(JSON.parse(r.json)), time_ = Date.now();
@@ -569,7 +564,6 @@ export function createOutbox(ctx) {
     pace,
     /** Send a message now, wherever it waits. -> { state: 'sent' | 'waiting' | 'unsure', status }. Throws when it was refused. */
     async send(id) {
-      await ready();
       await write(async () => {
         const row = await store.row(id);
         if (!row || row.deleted) throw new MailError('notfound', 'This message is no longer there.', { retry: false });
@@ -589,7 +583,6 @@ export function createOutbox(ctx) {
     async sendRaw(account, { envelope, raw, about = null, quiet = false } = {}) {
       const to = [...new Set((envelope?.to || []).map((x) => String(x?.address ?? x?.email ?? x).trim()))].filter(Boolean), from = String(envelope?.from?.address ?? envelope?.from?.email ?? envelope?.from ?? account.email).trim();
       if (!to.length || !isAddress(from) || !to.every(isAddress) || !raw?.length) throw new MailError('invalid', 'This message cannot be sent, because an address is missing or not complete.');
-      await ready(); await parts.content.files.ready();
       const job = await queue(account, { envelope: { from, to }, raw: complete(raw, from), about, quiet });
       if (!host.online()) return { state: 'queued' };
       const { state, text, refused } = await sendJob(job);
@@ -615,7 +608,6 @@ export function createOutbox(ctx) {
     },
 
     async onCommit(changes) {
-      await ready();
       for (const { op, before, after } of changes) {
         if (op.c === 'messages') await onMessage(op, before, after);
         else if (op.c === 'accounts' && after) { eager.add(after.id); poke(); }
@@ -623,7 +615,6 @@ export function createOutbox(ctx) {
       if (changes.some(({ op, before, after }) => op.c === 'messages' && [before, after].some((m) => LOCAL.includes(m?.folder)))) await alarm().catch((e) => oops('outbox', e));
     },
     async start() {
-      await ready();
       live = true;
       // Drafts that never reached the server, whatever the reason was.
       await db.run("UPDATE messages SET sending = 'draft' WHERE dirty > 0 AND folder = 'drafts' AND srv IS NULL AND sending IS NULL AND deleted = 0");
@@ -636,7 +627,6 @@ export function createOutbox(ctx) {
       eager.add(account.id);
       if (live) return poke();
       try {
-        await ready();
         await once(`send:${account.id}`, () => sendAll(account.id));
         await once(`draft:${account.id}`, () => saveAll(account.id, { now: true }));
         for (const r of await db.all("SELECT id FROM messages WHERE sending = 'sent' AND account = ? AND deleted = 0", [account.id])) await file(account, r.id);

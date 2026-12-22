@@ -7,6 +7,8 @@ import { fmtStamp, fmtWhen, fmtFull, groupOf } from '../lib/dates.js';
 import { MailBody, hasRemote } from '../lib/mailbody.js';
 import { pictureUrl } from '../data/pictures.js';
 import * as act from '../actions.js';
+import { backend } from '../backend.js';
+import { useBody, retryBody, reasonOf } from '../live.js';
 import { Composer } from './compose.js';
 import { InviteCard, openEventEditor } from './calendar.js';
 import { openContactCard } from './people.js';
@@ -110,7 +112,7 @@ function Folders() {
     ${state.accounts.map((a) => html`<${AccountFolders} key=${a.id} a=${a} />`)}
     <h2 class="fh">Categories<${IconBtn} n="pencil" size=${15} label="Manage categories" onClick=${() => openCategoryManager()} /></h2>
     ${state.categories.map((c) => html`<${FolderRow} key=${c.id} loc=${{ account: 'all', folder: 'category', category: c.id }} icon=${c.color} name=${c.name} />`)}
-  </div><p class="note">Preview with sample mail. Nothing is sent.</p><//>`;
+  </div>${!backend && html`<p class="note">Preview with sample mail. Nothing is sent.</p>`}<//>`;
 }
 
 // --- command bar ------------------------------------------------------------------------------------
@@ -341,7 +343,7 @@ function messageMenu(m) {
 }
 
 function Message({ m, open, onToggle, terms }) {
-  const [all, setAll] = useState(false), s = state.settings;
+  const [all, setAll] = useState(false), s = state.settings, trouble = useBody(m, open);
   const remote = !m.showImages && s.images !== 'always' && !(s.imageSenders || []).includes(m.from.email) && (m.html == null ? !!m.hasRemote : hasRemote(m.html, !!m.designed));
   const to = (m.to || []).map((p) => (mine(p) ? 'you' : nameOf(p))), more = [...to, ...(m.cc || []).map((p) => (mine(p) ? 'you' : nameOf(p)))], hidden = !more.length && m.bcc?.length ? m.bcc.map(nameOf) : null;
   const names = hidden || more, reached = names.length ? `${hidden ? 'Bcc' : 'To'} ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}` : 'No recipient yet';
@@ -365,7 +367,8 @@ function Message({ m, open, onToggle, terms }) {
     ${remote && !m.phishing && html`<p class="ban"><${Icon} n="image" /><span>Pictures are blocked so the sender cannot see that you opened this.</span><${Btn} small onClick=${(e) => openMenu(e, [{ label: 'Show pictures in this message', icon: 'image', onClick: () => transact(null, (t) => t.set('messages', m.id, { showImages: true })) }, { label: `Always show from ${nameOf(m.from)}`, icon: 'check', onClick: () => setSettings({ imageSenders: [...(s.imageSenders || []), m.from.email] }) }, { label: 'Picture settings', icon: 'settings-2', onClick: () => openSettings('mail') }], { label: 'Pictures' })}>Show pictures<//></p>`}
     ${m.unsubscribe && html`<p class="unsub">${m.unsubscribed ? 'You unsubscribed from this list.' : html`Mailing list. <button type="button" onClick=${() => act.unsubscribe(m)}>Unsubscribe</button>`}</p>`}
     ${m.invite && html`<${InviteCard} message=${m} />`}
-    ${m.html == null ? html`<div class="wait" role="status">${m.preview && html`<p>${m.preview}</p>`}<p>Loading the message</p></div>`
+    ${trouble ? html`<div class="wait">${m.preview && html`<p>${m.preview}</p>`}<p class="ban"><${Icon} n="triangle-alert" /><span>${reasonOf(trouble)}</span><${Btn} small onClick=${() => retryBody(m.id)}>Try again<//></p></div>`
+      : m.html == null ? html`<div class="wait" role="status">${m.preview && html`<p>${m.preview}</p>`}<p>Loading the message</p></div>`
       : html`<${MailBody} html=${m.html} designed=${!!m.designed} images=${!remote} terms=${terms} onMailto=${({ to, cc, subject, body }) => { const people = (l) => l.map((email) => ({ name: '', email })); act.openCompose({ to: people(to), cc: people(cc), subject, account: m.account, ...(body && { body: act.textHtml(body) }) }); }} />`}
     ${m.attachments?.length > 0 && html`<${Attachments} files=${m.attachments} />`}
   </article>`;

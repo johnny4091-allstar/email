@@ -24,6 +24,7 @@ const UPGRADES = [[
   'CREATE INDEX messages_snoozed ON messages (snoozed) WHERE snoozed IS NOT NULL',
   'CREATE INDEX messages_flagged ON messages (date DESC) WHERE flagged = 1',
   'CREATE INDEX messages_pinned ON messages (date DESC) WHERE pinned = 1',
+  'CREATE INDEX messages_sending ON messages (sending) WHERE sending IS NOT NULL',
   // Where a message is on the server. Gmail shows one message in several folders.
   'CREATE TABLE places (folder INTEGER NOT NULL, uid INTEGER NOT NULL, message TEXT NOT NULL, PRIMARY KEY (folder, uid)) WITHOUT ROWID',
   'CREATE INDEX places_message ON places (message)',
@@ -32,9 +33,13 @@ const UPGRADES = [[
   // Files that belong to messages. `file` is a host.files id once the content is on the device.
   'CREATE TABLE files (id TEXT PRIMARY KEY, message TEXT, name TEXT, type TEXT, size INTEGER, cid TEXT, part TEXT, inline INTEGER NOT NULL DEFAULT 0, file TEXT)',
   'CREATE INDEX files_message ON files (message)',
+  // What is in host.files and why: 'mail' (a file of a message), 'attach' (chosen by the person), 'picture' (from the web), 'raw' (a complete message that waits).
+  'CREATE TABLE cache (file TEXT PRIMARY KEY, att TEXT, kind TEXT NOT NULL, name TEXT, type TEXT, size INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID',
+  'CREATE INDEX cache_att ON cache (att)',
   // People seen in mail, for suggestions and for telling Focused from Other.
   'CREATE TABLE people (email TEXT PRIMARY KEY, name TEXT, got INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0, last INTEGER) WITHOUT ROWID',
   "CREATE VIRTUAL TABLE words USING fts5 (subject, people, text, files, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3')",
+  'CREATE VIRTUAL TABLE vocab USING fts5vocab(words, row)', // the words of that index, see search.js
 ]];
 
 export async function openDb(host) {

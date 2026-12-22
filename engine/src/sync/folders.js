@@ -18,8 +18,13 @@ const flags = (f) => new Set([...(f.flags || [])].map((x) => String(x).toLowerCa
  * Sort out a LIST answer. Returns [{ path, name, role, parent (path), noselect, mirror, virtual, delimiter, status }].
  * Gmail: All Mail is the archive and holds everything; the inbox and the labels are only views of it (`virtual`).
  */
-export function arrange(list, { gmail = false, prefix = '' } = {}) {
-  const out = [], paths = new Map(list.map((f) => [f.path, f]));
+export function arrange(listed, { gmail = false, prefix = '' } = {}) {
+  const out = [], list = [...listed], paths = new Map(list.map((f) => [f.path, f]));
+  // "Home/Bills" can exist without "Home". Then the interface still needs something to show it in.
+  for (const f of listed) for (let at = f, up; (up = at.parentPath) && f.delimiter && !paths.has(up) && up !== prefix.slice(0, -1); at = paths.get(up)) {
+    const cut = up.lastIndexOf(f.delimiter), made = { path: up, name: up.slice(cut + 1), parentPath: cut > 0 ? up.slice(0, cut) : '', delimiter: f.delimiter, flags: new Set(['\\Noselect']), made: true };
+    paths.set(up, made); list.splice(list.indexOf(at), 0, made);
+  }
   const all = gmail && list.find((f) => f.specialUse === '\\All' || flags(f).has('\\all'));
   const top = (f) => { const up = f.parentPath || ''; return !up || up.toUpperCase() === 'INBOX' || up === prefix.slice(0, -1) || flags(paths.get(up) || {}).has('\\noselect') && /^\[g(oogle)?\s?mail\]$/i.test(up); };
   const taken = new Set();
@@ -233,7 +238,7 @@ export function createFolders(ctx, { book, change }) {
         if (r.extra.gone + tuning.grace > Date.now()) continue;
         try {
           if (!r.extra.noselect && !r.extra.virtual && !(await toTrash(r))) throw new Refused('NOTEMPTY');
-          await sure(client, () => client.mailboxDelete(r.path));
+          await sure(client, () => client.mailboxDelete(r.path)).catch((e) => { if (!(e instanceof Refused && e.code === 'NONEXISTENT')) throw e; }); // gone already, or it was never more than part of a name
           await book.drop(r);
           byId.delete(r.ui);
         } catch (e) {

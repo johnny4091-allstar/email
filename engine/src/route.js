@@ -1,0 +1,23 @@
+// Microsoft accounts are reached through Microsoft Graph, all others through IMAP. Both offer the same functions,
+// so the rest of the engine does not need to know which one it talks to.
+export const usesGraph = (account) => account?.private?.api === 'graph';
+
+export function routeMail(ctx, imap, graph) {
+  const forAccount = (a) => (usesGraph(a) ? graph : imap);
+  const forMessage = async (id) => { const m = await ctx.store.row(id); return forAccount(m && (await ctx.store.account(m.account))); };
+  return {
+    append: (account, ...rest) => forAccount(account).append(account, ...rest),
+    find: (account, ...rest) => forAccount(account).find(account, ...rest),
+    syncAccount: (account, ...rest) => forAccount(account).syncAccount(account, ...rest),
+    removeAccount: (account) => forAccount(account).removeAccount?.(account),
+    raw: async (id, ...rest) => (await forMessage(id)).raw(id, ...rest),
+    part: async (id, ...rest) => (await forMessage(id)).part(id, ...rest),
+    /** Graph sends by itself; null means: use SMTP. */
+    sender: (account) => (usesGraph(account) ? graph.send : null),
+    // Each side looks at its own accounts only.
+    async onCommit(changes) { await imap.onCommit?.(changes); await graph.onCommit?.(changes); },
+    async start() { await imap.start?.(); await graph.start?.(); },
+    async stop() { await imap.stop?.(); await graph.stop?.(); },
+    methods: { older: async ({ account, ...rest }) => forAccount(await ctx.store.account(account)).methods.older({ account, ...rest }) },
+  };
+}

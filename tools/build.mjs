@@ -1,0 +1,56 @@
+// Puts the apps together. `node tools/build.mjs [desktop] [android]` (both when nothing is named).
+//   build/ui        the interface, with its fonts and a strict content policy, ready for any shell
+//   build/desktop   the Electron app: shell, engine for Node, interface
+//   build/android   what the Android project packs as assets: interface and engine for its hidden WebView
+import { build } from 'esbuild';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url)), want = process.argv.slice(2), all = !want.length;
+const pkg = JSON.parse(await readFile(`${root}/package.json`, 'utf8'));
+const servicesFile = `${root}/config/services.json`;
+const services = existsSync(servicesFile) ? JSON.parse(await readFile(servicesFile, 'utf8')) : {};
+
+// Nothing in the interface may load from or talk to the network: pictures from the web arrive through the engine.
+export const POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'";
+
+export async function buildUi(out) {
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  for (const d of ['js', 'css', 'vendor']) await cp(`${root}/${d}`, `${out}/${d}`, { recursive: true });
+  let page = await readFile(`${root}/index.html`, 'utf8');
+  page = page.replace(/<link rel="preconnect"[^>]*>\n?/g, '').replace(/<link rel="stylesheet" href="https:\/\/fonts\.googleapis[^>]*>/, '<link rel="stylesheet" href="vendor/fonts/fonts.css">').replace(/<meta name="claude:search"[^>]*>\n?/, '');
+  page = page.replace('<meta charset="utf-8">', `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${POLICY}">`);
+  if (/https?:\/\//.test(page)) throw new Error('index.html still loads something from the web');
+  await writeFile(`${out}/index.html`, page);
+}
+
+async function desktop() {
+  const out = `${root}/build/desktop`;
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  await buildUi(`${out}/ui`);
+  const node = { bundle: true, platform: 'node', target: 'node24', format: 'esm', external: ['electron'], logLevel: 'warning', legalComments: 'none', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } };
+  await build({ ...node, entryPoints: { engine: `${root}/desktop/engine.mjs` }, outdir: out, outExtension: { '.js': '.mjs' }, define: { SERVICES: JSON.stringify({ ...services, google: services.google?.desktop }) } });
+  await build({ ...node, entryPoints: { main: `${root}/desktop/main.mjs` }, outdir: out, outExtension: { '.js': '.mjs' } });
+  await build({ entryPoints: [`${root}/desktop/preload.cjs`], bundle: true, platform: 'node', format: 'cjs', external: ['electron'], outfile: `${out}/preload.cjs` });
+  await cp(`${root}/desktop/icons`, `${out}/icons`, { recursive: true });
+  await writeFile(`${out}/package.json`, JSON.stringify({ name: 'aerogram-mail', productName: 'Aerogram', version: pkg.version, description: 'Mail, calendar and contacts for all your accounts', author: pkg.author || 'Aerogram', main: 'main.mjs', type: 'module' }, null, 2));
+}
+
+async function android() {
+  const out = `${root}/build/android`, make = `${root}/engine/host/webview-build.mjs`;
+  await rm(out, { recursive: true, force: true });
+  await buildUi(`${out}/ui`);
+  if (!existsSync(make)) return console.warn('The Android engine bundle is not there yet');
+  const { bundleEngine } = await import(make);
+  await bundleEngine({ out: `${out}/engine`, services: { ...services, google: services.google?.android } });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (!existsSync(servicesFile)) console.warn('config/services.json is missing: signing in with Google and Microsoft stays switched off. See docs/SETUP.md.');
+  if (all || want.includes('desktop')) await desktop();
+  if (all || want.includes('android')) await android();
+  console.log('Built', all ? 'desktop and android' : want.join(' and '));
+}

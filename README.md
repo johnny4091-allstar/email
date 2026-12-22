@@ -1,55 +1,92 @@
-# Aerogram mail
+# Aerogram
 
-A working preview of an email client in the style of Outlook and Gmail: one inbox for Outlook, Gmail, Microsoft 365, iCloud, Yahoo and any IMAP account. "Aerogram" is a working name.
+All your mailboxes, calendars and contacts in one place, under the northern lights. A mail app for Windows and Android.
 
-It wears the Aurora theme: a painted night sky with northern lights frames the app, with a dark look by default and a white day look in the settings.
+![The inbox with a message open](docs/pictures/mail.jpg)
 
-This is the interface with sample mail. It does not connect to any provider, and nothing you write is sent.
+> **Trial version.** Aerogram has been tested with mail servers made for testing, not yet with real Gmail or Yahoo accounts, on a real Windows computer or on a real phone. Start with a mailbox that is not important to you.
 
-## Run it
+## Download
 
-Needs Node 22 or later. There is nothing to install.
+Get the files from the [releases page](https://github.com/johnny4091-allstar/email/releases).
+
+| | File | Needs |
+| --- | --- | --- |
+| **Windows** | `Aerogram-Setup-0.1.0.exe` | Windows 10 or 11, 64-bit |
+| **Android** | `Aerogram-0.1.0.apk` | Android 10 or newer |
+
+- **Windows** says that the publisher is unknown, because the program is not signed yet. Choose *More info*, then *Run anyway*. Some company computers refuse unsigned programs altogether.
+- **Android** asks whether your browser or file app may install apps. Allow it for this one file; you can switch it off again afterwards.
+
+An iPhone app is planned.
+
+## Which mailboxes work
+
+| Mailbox | How to connect it |
+| --- | --- |
+| Gmail | [App password](https://support.google.com/accounts/answer/185833), after turning on 2-Step Verification. Mail only |
+| Yahoo, AOL, iCloud, Zoho, Fastmail | App password from the settings of that account. Aerogram shows the way |
+| GMX, company, school or own server (IMAP) | Address and password |
+| Proton Mail | Through Proton Mail Bridge on the same computer. Windows only |
+| Outlook.com, Hotmail, Microsoft 365 | **Not in this version.** Microsoft asks for a registration of the app first |
+
+## What it does
+
+- **Mail**: all accounts together or one at a time, conversations, Focused and Other or tabs, folders, categories, flags, pins, snooze, sweep, junk and blocked senders, drag and drop, Undo
+- **Search**: `from:`, `has:attachment`, `is:unread`, `before:`, `"exact words"`, `-without`, `a OR b`, also in mail that is only on the server
+- **Writing**: formatting, signatures, templates, attachments, drafts, send later, undo send
+- **Calendar, contacts and tasks**: invitations, reminders, contact cards, tasks made from messages. Calendars and contacts sync where the provider offers CalDAV and CardDAV
+- **Rules and automatic replies**, keyboard shortcuts in the style of Outlook or Gmail
+- **Without a connection**: read and write; changes go out when you are online again
+
+![The calendar](docs/pictures/calendar.jpg)
+
+<p>
+  <img src="docs/pictures/phone.jpg" width="260" alt="The inbox on a phone">
+  <img src="docs/pictures/phone-calendar.jpg" width="260" alt="The calendar on a phone">
+</p>
+
+The pictures show sample mail.
+
+## Privacy
+
+- Mail travels directly between your device and your mail provider. There is no Aerogram server in between.
+- Passwords stay on your device and are encrypted with the means of Windows or Android.
+- Pictures from the web stay blocked until you allow them, so senders do not learn that you opened a message.
+- No advertising and no tracking.
+
+## Known limits of 0.1.0
+
+- This version does not update itself. New versions appear on the releases page.
+- The Android trial is signed with a temporary key. Before installing a later version you will have to remove this one. Mail on the server is not affected; tasks and settings kept only in the app are lost.
+- Google Calendar and Google Contacts need a sign-in that is not switched on yet.
+
+Found a problem? [Open an issue](https://github.com/johnny4091-allstar/email/issues). Issues are public: leave out addresses, passwords and the text of messages.
+
+## For developers
+
+Needs Node 22 or later.
 
 ```sh
-npm start   # then open http://localhost:4173
-npm test    # unit tests for search, rules, dates, providers, selection and undo
+npm install
+npm start                  # the interface with sample mail, http://localhost:4173
+npm test                   # tests of the interface
+npm run test:engine        # tests of the mail engine, needs dovecot, openssl and radicale
+npm run desktop            # the desktop app
+npm run package:windows    # the Windows installer
 ```
-
-Changes you make are kept in the browser. To go back to the sample data, use the account button at the top right, then "Start again with sample mail".
-
-## What works in the preview
-
-- **Mail**: all accounts together or one at a time, conversations, Focused and Other (or Gmail-style tabs), folders, categories, flags, pins, snooze, sweep, junk and blocked senders, drag and drop, right-click menus, bulk actions, and Undo on every change
-- **Search**: `from:`, `has:attachment`, `is:unread`, `before:`, `label:`, `"exact words"`, `-without`, `a OR b`
-- **Writing**: formatting, signatures, templates, attachments, drafts, send later and undo send
-- **Calendar, people and to-do lists**, linked to mail: invitations, contact cards, tasks made from messages
-- **Settings**: rules, automatic replies, reading pane position, density, Aurora night or day, Outlook or Gmail shortcuts
-- **Safety**: message HTML is cleaned with DOMPurify and isolated from the app, and remote pictures stay blocked until you allow them
-
-## How the code is laid out
 
 | Path | What it holds |
 | --- | --- |
-| `js/store.js` | The data, saved state and Undo |
-| `js/actions.js` | Everything that changes mail: move, send, snooze, receive |
-| `js/select.js`, `js/search.js`, `js/rules.js` | Folder contents, search and rules, with no page code |
-| `js/data/providers.js` | The mail services, how they are recognised, and their server settings |
-| `js/data/sample.js`, `js/data/pictures.js` | The sample mailbox |
-| `js/lib/` | Shared interface parts, dates, safe message display and the painted sky (`sky.js`) |
-| `js/views/` | One file per screen |
-| `css/` | `base.css` has the colours and controls, then one file per screen |
+| `js/`, `css/`, `index.html` | The interface, the same on every device |
+| `engine/` | The mail engine: accounts, sync, sending, search, calendar, contacts |
+| `desktop/`, `android/` | The shells for Windows (Electron) and Android (Kotlin) |
+| `tools/` | Building, packaging and a complete mail provider for tests |
 
-It uses Preact, DOMPurify and Lucide icons, all stored in the repository (see `vendor/LICENSES.md`), and has no build step.
+More: [how it is built](docs/ARCHITECTURE.md), [setting up sign-in and signing](docs/SETUP.md), [building for Android](docs/ANDROID-BUILD.md), [how updates work](docs/UPDATES.md).
 
-## What a real version needs
+## Licences
 
-The interface talks only to `store.js` and `actions.js`, so real accounts can replace the sample data behind those two files.
+The parts made by others keep their own licences, listed in [vendor/LICENSES.md](vendor/LICENSES.md) and in the app under Settings, About. No licence has been chosen yet for Aerogram itself.
 
-1. **A place to run.** A web page cannot open IMAP or SMTP connections. The app needs either a desktop shell (Electron or Tauri) or a server that connects for it.
-2. **Provider access.**
-   - Gmail and Google Workspace: Gmail API with Google sign-in. Reading mail uses [restricted scopes](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification), so Google has to verify the app. A [yearly security assessment](https://support.google.com/cloud/answer/13465431) applies when mail passes through a server.
-   - Outlook.com and Microsoft 365: Microsoft Graph with Microsoft sign-in. Password sign-in for sending is [being switched off](https://techcommunity.microsoft.com/blog/exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835).
-   - Yahoo and AOL: IMAP with Yahoo sign-in, after [applying for access](https://senders.yahooinc.com/developer/developer-access).
-   - iCloud, Fastmail, Zoho and others: IMAP and SMTP with an app password.
-3. **Local storage and sync.** A database such as SQLite in place of browser storage, incremental sync per folder, and a queue for changes made offline.
-4. **Secrets.** Sign-in tokens belong in the system keychain, never in browser storage.
+Aerogram is not connected to or endorsed by Google, Microsoft, Yahoo, Apple, Proton or any other provider named here. Their names belong to them.

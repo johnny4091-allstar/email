@@ -36,8 +36,9 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            val trial = providers.gradleProperty("trial").isPresent // the whole program, not shrunk: what goes wrong on a phone can be read
+            isMinifyEnabled = !trial
+            isShrinkResources = !trial
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "rules.pro")
             signingConfig = signingConfigs.findByName("release")
         }

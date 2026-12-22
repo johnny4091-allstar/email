@@ -31,6 +31,7 @@ Gradle runs `node tools/build.mjs android` itself and packs `build/android`. A r
 | Option | What it does |
 | --- | --- |
 | `-PversionCode=1004003` | Another version code. Normally 1.4.2 in `package.json` becomes 1004002 |
+| `-Ptrial` | A release that is not shrunk, for first tries on a phone |
 | `-PstandIn` | The small test page instead of the engine, debug builds only |
 | `-PtestCa=/path/ca.pem` | A debug build that also trusts the certificate of `tools/testserver`. An emulator reaches this computer at `10.0.2.2` |
 | `-PtestServer=/path,34000` | The tests also send and receive real mail with a running `tools/testserver` (its folder and base port) |

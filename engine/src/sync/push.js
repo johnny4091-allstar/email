@@ -4,7 +4,7 @@
 import { chunks, marks } from '../db.js';
 import { LOCAL } from '../store.js';
 import { MailError, same } from '../util.js';
-import { Refused } from './line.js';
+import { Refused, tuning } from './line.js';
 import { bare, headersOf, idsIn, short } from './shape.js';
 import { append as upload, copy, erase, fetch, has, move, open, pack, search, setFlag, setLabel, source } from './wire.js';
 import { gmailFolder, gmailOf, inInbox } from './pull.js';
@@ -22,10 +22,12 @@ export function refusal(e, what = 'this message') {
   if (e.passing) return new MailError('busy', 'The mail server is busy. It will be tried again.', { cause: e });
   return new MailError('refused', `The mail server did not accept ${what}.`, { cause: e });
 }
+/** The notes of one kind that belong to one account: bounds for the key. (LIKE would take the _ of an address for any character.) */
+const under = (kind, id) => [`${kind}:${id}:`, `${kind}:${id};`];
 /** What was refused in one run, told in one sentence each instead of one per message. */
-export function createState() { return { skip: new Map(), tries: new Map(), passing: new Map(), look: new Set(), leaving: new Set(), notes: new Map(), folders: false, scanned: false }; }
+export function createState() { return { skip: new Map(), tries: new Map(), passing: new Map(), look: new Set(), leaving: new Set(), held: new Set(), stuck: new Map(), notes: new Map(), folders: false, scanned: false }; }
 
-export function createPush(ctx, { book, folders, pull, change, lineOf }) {
+export function createPush(ctx, { book, folders, pull, change, lineOf, leaving }) {
   const { db, store } = ctx, kept = new Map();
   const inside = (list) => marks(list.length), write = (...sql) => (sql.length ? db.run(...sql) : []);
   const srvOnly = (id, srv) => ({ kind: 'set', c: 'messages', id, patch: {}, srv });
@@ -63,11 +65,11 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
         Object.assign(r, { json: JSON.parse(r.json), srv: r.srv ? JSON.parse(r.srv) : null, places: where.get(r.id) });
         const n = need(r, id, gm);
         if (!n) continue;
-        const key = keyOf(n), tried = `${r.id}|${key}`;
+        const key = keyOf(n), tried = `${r.id}|${key}|${n.place?.uid}`;
         if (group && group.key !== key) continue;
-        // Nothing may go round in circles: what did not help three times waits.
+        // Nothing may go round in circles: what did not help three times waits, longer every time.
         state.tries.set(tried, (state.tries.get(tried) || 0) + 1);
-        if (state.tries.get(tried) > 3) { state.skip.set(r.id, Date.now() + 10 * 60000); state.tries.delete(tried); continue; }
+        if (state.tries.get(tried) > 3) { const times = (state.stuck.get(r.id) || 0) + 1; state.stuck.set(r.id, times); state.skip.set(r.id, Date.now() + tuning.later * 2 ** Math.min(times, 6)); state.tries.delete(tried); continue; }
         group ??= { ...n, key, rows: [] };
         group.rows.push(Object.assign(r, { place: n.place, others: n.others }));
       }
@@ -89,7 +91,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
     }
     return null;
   }
-  const later = (state, rows, ms = 60000) => rows.forEach((r) => state.skip.set(r.id, Date.now() + ms));
+  const later = (state, rows, ms = tuning.later) => rows.forEach((r) => state.skip.set(r.id, Date.now() + ms));
 
   /** Do something for many messages. When the server refuses, find out for which ones, and leave the others alone. */
   async function attempt(state, rows, act, refuse) {
@@ -100,7 +102,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
         if (e.passing) { // try again on later passes, but not for ever
           const tired = [], again = [];
           for (const r of part) { const n = (state.passing.get(r.id) || 0) + 1; state.passing.set(r.id, n); (n > 6 ? tired : again).push(r); }
-          later(state, again, 90000);
+          later(state, again);
           if (tired.length) { tired.forEach((r) => state.passing.delete(r.id)); await refuse(tired, e); }
         } else if (part.length > 1 && single < 8 && !['OVERQUOTA', 'NOPERM', 'READ-ONLY'].includes(e.code)) {
           await go(part.slice(0, part.length >> 1));
@@ -143,13 +145,13 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
       let to = await book.byUi(id, target);
       if (!to || to.extra.noselect) {
         const known = (await store.account(id))?.folders?.some((f) => f.id === target);
-        if (!to && known) { state.folders = true; return later(state, rows, 5000); } // made by the person a moment ago, about to be created
+        if (!to && known) { state.folders = true; rows.forEach((r) => state.held.add(r.id)); return later(state, rows, 5000); } // made by the person a moment ago, about to be created
         try { to = await folders.need(client, id, target); } catch (e) { if (!(e instanceof Refused)) throw e; }
         if (!to) { note(state, `folder ${target}`, rows.length, () => 'A folder does not exist on the mail server any more, so the messages were put back.'); return back(rows); }
       }
       if (to === row) return change(rows.map((r) => srvOnly(r.id, { folder: row.ui })));
       const refuse = async (part, e) => {
-        if (['TRYCREATE', 'NONEXISTENT'].includes(e.code) && !state.folders) { state.folders = true; return later(state, part, 3000); } // the folder is gone: look at the list of folders first
+        if (['TRYCREATE', 'NONEXISTENT'].includes(e.code) && !state.folders) { state.folders = true; part.forEach((r) => state.held.add(r.id)); return later(state, part, 3000); } // the folder is gone: look at the list of folders first
         await back(part);
         note(state, `move ${e.code === 'OVERQUOTA' ? 'full' : target}`, part.length, (n) => `${e.code === 'OVERQUOTA' ? 'The mailbox is full' : 'The mail server did not accept the move'}, so ${n === 1 ? 'a message was' : `${n} messages were`} put back.`);
       };
@@ -167,8 +169,8 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
         await change(landed.map((r) => srvOnly(r.id, { folder: to.ui })));
         if (!other.length) return;
         // Either the server does not say where they went, or somebody else was faster. Both show when we look there.
-        if (!map || to.extra.virtual) await change(other.map((r) => srvOnly(r.id, { pending: true })));
-        state.look.add(to.extra.virtual ? gm.all : to);
+        if ((!map && !has(client, 'UIDPLUS')) || to.extra.virtual) await change(other.map((r) => srvOnly(r.id, { pending: true })));
+        state.look.add(to.extra.virtual ? gm.all : to).add(row);
       }, refuse);
     },
 
@@ -288,7 +290,12 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
       await db.run(...done.map((r) => dropPlace(r.place)));
       await change(done.map((r) => srvOnly(r.id, { folder: to.ui })));
     }
-    if (open_.length) { state.look.add(row); state.look.add(to); later(state, open_); } // not copied: gone from the source, or the server hides something. Nothing is deleted.
+    if (!open_.length) return;
+    // Not copied, although the server said OK. Usually another program has taken it away, and then it has to be found again first. Nothing is deleted.
+    state.look.add(row).add(to);
+    const there = new Set((await enter(client, row, state)) ? await search(client, { uid: pack(open_.map((r) => r.place.uid)), deleted: false }) : []);
+    await pull.drop(row, open_.map((r) => r.place.uid).filter((u) => !there.has(u)));
+    later(state, open_.filter((r) => there.has(r.place.uid)));
   }
 
   // --- uploads ----------------------------------------------------------------------------------------
@@ -321,10 +328,10 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
    * Upload a message into a folder and write down where it is. An older copy of the same message in this account (the
    * draft before the last change) is thrown away afterwards, never before.
    */
-  async function put(client, id, to, raw, { flags = [], date, message, patch = {} }) {
-    const heads = headersOf(raw), msgid = bare(heads.get('message-id')?.[0]), key = message && intentKey(id, message), name = short(`${raw.length}\n${msgid}\n${sum(raw)}`);
+  async function put(client, id, to, raw, { flags = [], date, message, moved = false, patch = {} }) {
+    const heads = headersOf(raw), msgid = bare(heads.get('message-id')?.[0]), name = short(`${raw.length}\n${msgid}\n${sum(raw)}`), key = intentKey(id, message || `raw.${name}`);
     let uid = null, left = null;
-    const before = key && (await db.meta(key));
+    const before = await db.meta(key);
     if (before) { // an earlier attempt was cut off. Did it arrive?
       const found = await locate(client, before);
       const there = found && (await book.byId(id, before.folder));
@@ -332,22 +339,32 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
       else if (there && before.name === name && there === to) uid = found;
       else if (there) left = { folder: before.folder, uid: found, uidvalidity: before.uidvalidity, msgid: before.msgid };
     }
-    if (!uid && message && to.role !== 'drafts') uid = await already(client, id, to, message, msgid);
+    if (!uid && message && !moved && to.role !== 'drafts') uid = await already(client, id, to, message, msgid);
     const all = [...new Set([...flags, ...(to.role === 'drafts' ? ['\\Draft', '\\Seen'] : [])])];
     if (!uid) {
-      const box = await open(client, to.path, { fresh: true }), intent = { folder: to.id, path: to.path, uidvalidity: box.uidvalidity, uidnext: box.uidnext, size: raw.length, msgid, name, draft: to.role === 'drafts' };
-      if (key) await db.setMeta(key, intent);
-      try { uid = (await upload(client, to.path, raw, all, date ? new Date(date) : undefined)) || (await locate(client, intent)); } catch (e) { if (e instanceof Refused && key) await db.run(['DELETE FROM meta WHERE k = ?', [key]]); throw e; }
+      const box = await open(client, to.path, { fresh: true }), intent = { folder: to.id, path: to.path, uidvalidity: box.uidvalidity, uidnext: box.uidnext, size: raw.length, msgid, name, draft: to.role === 'drafts', flags: all, date: +new Date(date || Date.now()) };
+      await db.setMeta(key, intent);
+      try { uid = (await upload(client, to.path, raw, all, date ? new Date(date) : undefined)) || (await locate(client, intent)); } catch (e) { if (e instanceof Refused) await db.run(['DELETE FROM meta WHERE k = ?', [key]]); throw e; }
       if (!to.uidvalidity) await book.update(to, { uidvalidity: box.uidvalidity });
     }
-    if (!message) return { uid };
-    const spot = uid ? await settled(client, id, to, uid) : {}, row = await store.row(message);
-    if (!row || row.deleted) return discardNew(id, key, to, uid, msgid, row);
+    if (!message) { await db.run(['DELETE FROM meta WHERE k = ?', [key]]); return { uid }; }
+    return record(client, id, to, { key, uid, message, flags: all, size: raw.length, date: +new Date(date || Date.now()), msgid, left, patch });
+  }
+  /** An upload has arrived: write down where the message is now, and that its older copies here can go. */
+  async function record(client, id, to, { key, uid, message, flags, size, date, msgid, left = null, patch = {} }) {
+    const spot = uid ? await settled(client, id, to, uid) : {}, row = await store.row(message), done = ['DELETE FROM meta WHERE k = ?', [key]];
+    if (!row || row.deleted) return discardNew(id, done, spot.row || to, spot.uid ?? uid, msgid, row);
+    if (row.account !== id) { // it went to another account, or back, while it was on its way here: this copy goes when the other one is there
+      if (spot.row) await db.run(done, putPlace(spot.row, spot.uid, message)); else await db.run(done);
+      leaving(id, message);
+      return { uid: spot.uid ?? uid };
+    }
     const old = (await placesOf([message])).get(message).filter((p) => p.account === id && !(p.folder === spot.row?.id && p.uid === spot.uid));
     if (left) old.push(left);
-    await db.run(['DELETE FROM meta WHERE k = ?', [key]], ...(await Promise.all(old.map((p) => pull.discard(id, p, row)))).flat(), ...(spot.row ? [putPlace(spot.row, spot.uid, message)] : []));
-    const has = new Set(all), facts = { ...CLEAN, unread: !has.has('\\Seen'), flagged: has.has('\\Flagged'), answered: has.has('\\Answered'), folder: to.ui, size: raw.length, at: +new Date(date || Date.now()), ...spot.facts, pending: spot.row ? undefined : true };
-    await change([{ kind: 'set', c: 'messages', id: message, patch: { ...patch, ...(row.json.local && { local: false }), ...(msgid && bare(row.json.msgid) !== msgid && { msgid }) }, srv: facts }]);
+    const twin = spot.row && (await db.get('SELECT message FROM places WHERE folder = ? AND uid = ? AND message <> ?', [spot.row.id, spot.uid, message]))?.message;
+    await db.run(done, ...(await Promise.all(old.map((p) => pull.discard(id, p, row)))).flat(), ...(spot.row ? [putPlace(spot.row, spot.uid, message)] : []));
+    const has = new Set(flags), facts = { ...CLEAN, unread: !has.has('\\Seen'), flagged: has.has('\\Flagged'), answered: has.has('\\Answered'), folder: to.ui, size, at: date, ...spot.facts, pending: spot.row ? undefined : true };
+    await change([...(twin ? [{ kind: 'remove', c: 'messages', id: twin }] : []), { kind: 'set', c: 'messages', id: message, patch: { ...patch, ...(row.json.local && { local: false }), ...(msgid && bare(row.json.msgid) !== msgid && { msgid }) }, srv: facts }]);
     return { uid: spot.uid ?? uid };
   }
   /** Is this message in the folder without our doing? Mail in Sent often is: many providers file it themselves. */
@@ -358,13 +375,16 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
     const [uid] = at ? await search(client, { uid: String(at.uid), deleted: false }) : [];
     if (uid || to.role !== 'sent' || !msgid) return uid || null;
     const [last] = (await search(client, { deleted: false, header: { 'message-id': msgid } })).slice(-1);
-    return last && !(await db.get('SELECT 1 FROM places WHERE folder = ? AND uid = ? AND message <> ?', [to.id, last, message])) ? last : null;
+    if (!last) return null;
+    // The sync may have seen the provider's copy first and taken it for another message. Then the two become one again.
+    const other = await db.get('SELECT p.message, (SELECT COUNT(*) FROM places q WHERE q.message = p.message) AS n FROM places p WHERE p.folder = ? AND p.uid = ? AND p.message <> ?', [to.id, last, message]);
+    return !other || other.n === 1 ? last : null;
   }
   /** The message was deleted here while it was being uploaded. A draft goes again; anything else stays, because it may be the only copy. */
-  async function discardNew(id, key, to, uid, msgid, row) {
-    const sql = [['DELETE FROM meta WHERE k = ?', [key]]];
+  async function discardNew(id, done, to, uid, msgid, row) {
+    const sql = [done];
     if (uid && row) sql.push(putPlace(to, uid, row.id)); // it waits to be deleted, and now it is known where
-    else if (uid && to.role === 'drafts') sql.push(...(await pull.discard(id, { folder: to.id, uid, uidvalidity: to.uidvalidity, path: to.path, msgid })));
+    else if (uid && (to.role === 'drafts' || to.extra.all)) sql.push(...(await pull.discard(id, { folder: to.id, uid, uidvalidity: to.uidvalidity, path: to.path, msgid })));
     await db.run(...sql);
     return { uid };
   }
@@ -372,7 +392,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
 
   // --- old copies -------------------------------------------------------------------------------------
   async function clearDiscards(client, id) {
-    const list = (await db.all('SELECT k, v FROM meta WHERE k LIKE ?', [`discard:${id}:%`])).map((r) => ({ k: r.k, ...JSON.parse(r.v) }));
+    const list = (await db.all('SELECT k, v FROM meta WHERE k >= ? AND k < ?', under('discard', id))).map((r) => ({ k: r.k, ...JSON.parse(r.v) }));
     const gm = gmailOf(await book.rows(id));
     for (const d of list) {
       const row = await book.byId(id, d.folder);
@@ -398,15 +418,16 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
   }
   /** Uploads that were cut off and that nobody has asked for again. */
   async function clearIntents(client, id) {
-    for (const { k, v } of await db.all('SELECT k, v FROM meta WHERE k LIKE ?', [`append:${id}:%`])) {
+    for (const { k, v } of await db.all('SELECT k, v FROM meta WHERE k >= ? AND k < ?', under('append', id))) {
       const intent = JSON.parse(v), message = k.slice(`append:${id}:`.length), row = await store.row(message);
       const uid = await locate(client, intent), to = await book.byId(id, intent.folder);
       if (!uid || !to) { await db.run(['DELETE FROM meta WHERE k = ?', [k]]); continue; }
-      if (!row || row.deleted) { await discardNew(id, k, to, uid, intent.msgid, row); continue; }
-      if (intent.draft) { await db.run(['DELETE FROM meta WHERE k = ?', [k]], ...(await pull.discard(id, { ...intent, uid }))); continue; } // the outbox uploads the current version again
-      const spot = await settled(client, id, to, uid);
-      await db.run(['DELETE FROM meta WHERE k = ?', [k]], ...(spot.row ? [putPlace(spot.row, spot.uid, message)] : []));
-      await change([srvOnly(message, { ...CLEAN, folder: to.ui, unread: row.json.unread, flagged: row.json.flagged, answered: row.json.answered, size: intent.size, at: row.json.date, ...spot.facts })]);
+      if (row && !row.deleted && intent.draft) { // the outbox uploads the current version again
+        const spot = await settled(client, id, to, uid);
+        await db.run(['DELETE FROM meta WHERE k = ?', [k]], ...(await pull.discard(id, { folder: (spot.row || to).id, uid: spot.uid ?? uid, uidvalidity: (spot.row || to).uidvalidity, msgid: intent.msgid })));
+        continue;
+      }
+      await record(client, id, to, { key: k, uid, message, flags: intent.flags || [], size: intent.size, date: intent.date || row?.json.date, msgid: intent.msgid });
     }
   }
 
@@ -439,22 +460,27 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
             const row = await book.byId(id, here[0].folder);
             if (!(await enter(client, row, state))) return null;
             const m = await source(client, here[0].uid);
-            if (!m) { await pull.drop(row, [here[0].uid]); state.look.add(row); }
-            return m;
+            if (m) return m;
+            if (!(await pull.absent(client, row, here[0].uid))) return null;
+            state.look.add(row);
+            return 'gone';
           }, { again: true });
-          if (!got) { state.leaving.delete(message); continue; }
+          if (got === 'gone') { await back('another program moved or deleted it at the same moment.'); continue; } // back in this account, the sync finds out where it is
+          if (!got) { state.skip.set(message, Date.now() + tuning.later); continue; }
           const now = await store.row(message);
           if (!now || now.deleted || now.account !== r.account) continue; // changed their mind meanwhile
           await ctx.parts.sync.append(target, now.json.folder, got.raw, { flags: flagsFor(now.json), date: +new Date(got.internalDate) || now.json.date, message, moved: true });
           const arrived = (await placesOf([message])).get(message).find((p) => p.account === target.id);
           if (!arrived) { state.skip.set(message, Date.now() + 120000); continue; } // accepted, but not seen there yet: both copies stay
+          const still = await store.row(message);
+          if (still?.account !== r.account || still.deleted) { state.skip.set(message, Date.now() + 1000); continue; } // changed their mind during the upload: begin again
         }
         await takeAway(id, message);
         state.leaving.delete(message);
       } catch (e) {
         if (e instanceof Refused) await back('the mail server did not accept it.');
         else if (e instanceof MailError && ['refused', 'quota', 'toobig', 'notfound', 'invalid', 'unsupported'].includes(e.code)) await back(e.message);
-        else if (e instanceof MailError) state.skip.set(message, Date.now() + 60000); // the other account cannot be reached now
+        else if (e instanceof MailError) state.skip.set(message, Date.now() + tuning.later); // the other account cannot be reached now
         else throw e;
       }
     }
@@ -488,7 +514,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
     /** Everything that is due for this account. */
     async work(id, state, { level = 1 } = {}) {
       const line = lineOf(id);
-      if (await db.get('SELECT 1 FROM meta WHERE k LIKE ? OR k LIKE ? LIMIT 1', [`append:${id}:%`, `discard:${id}:%`])) await line.run(async (client) => { await clearIntents(client, id); await clearDiscards(client, id); }, { level, again: true });
+      if (await db.get('SELECT 1 FROM meta WHERE (k >= ? AND k < ?) OR (k >= ? AND k < ?) LIMIT 1', [...under('append', id), ...under('discard', id)])) await line.run(async (client) => { await clearIntents(client, id); await clearDiscards(client, id); }, { level, again: true });
       state.tries.clear();
       while (await db.get("SELECT 1 FROM messages WHERE dirty > 0 AND account = ? AND wait <= ? AND (deleted = 1 OR folder NOT IN ('outbox', 'scheduled')) LIMIT 1", [id, Date.now()])) {
         const did = await line.run(async (client) => {
@@ -518,7 +544,7 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
             await assignThreads(db, id, [item]);
             patch.thread = item.entry.thread;
           }
-          return put(client, id, to, raw, { flags, date, message, patch });
+          return put(client, id, to, raw, { flags, date, message, moved, patch });
         }, { level: 1, again: true });
       } catch (e) { throw e instanceof Refused ? refusal(e) : e; }
     },
@@ -546,7 +572,17 @@ export function createPush(ctx, { book, folders, pull, change, lineOf }) {
         state.look.add(trash);
       }
     },
-    forget(id) { for (const k of [...kept.keys()]) kept.delete(k); return db.run(['DELETE FROM meta WHERE k LIKE ? OR k LIKE ?', [`append:${id}:%`, `discard:${id}:%`]]); },
+    /** The account is about to be removed. Messages on their way to or from another account must not hang between the two. */
+    async forget(id) {
+      await db.run(['DELETE FROM meta WHERE (k >= ? AND k < ?) OR (k >= ? AND k < ?)', [...under('append', id), ...under('discard', id)]]);
+      // Wished into this account, but the other server still has them: back to where they are.
+      const back = await db.all('SELECT p.message, f.account, f.ui FROM places p JOIN folders f ON f.id = p.folder JOIN messages m ON m.id = p.message WHERE m.account = ? AND f.account <> ?', [id, id]);
+      await change(back.map((r) => ({ kind: 'set', c: 'messages', id: r.message, patch: { account: r.account, folder: r.ui }, srv: { folder: r.ui } })));
+      // Wished out of this account, but never carried out: the server keeps them, and here they would be there in name only.
+      const out = await db.all('SELECT m.id FROM messages m WHERE m.account <> ? AND EXISTS (SELECT 1 FROM places p JOIN folders f ON f.id = p.folder WHERE p.message = m.id AND f.account = ?) AND NOT EXISTS (SELECT 1 FROM places p JOIN folders f ON f.id = p.folder WHERE p.message = m.id AND f.account <> ?)', [id, id, id]);
+      await change(out.map((r) => ({ kind: 'remove', c: 'messages', id: r.id })));
+      await db.run(['DELETE FROM places WHERE folder IN (SELECT id FROM folders WHERE account = ?)', [id]]);
+    },
     placesOf, enter,
   };
 }

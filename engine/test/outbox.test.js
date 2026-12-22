@@ -94,6 +94,18 @@ story('not certain, but it shows up in Sent: it was sent', { savesSent: true, se
   assert.equal(e.notes.length, 0, 'nobody had to be asked');
   assert.equal(e.server.length, 0, 'the provider files it itself');
 });
+story('not certain, and the copy in Sent came in as a message of its own: one message is left, with its place on the server', { savesSent: true, server: { drop: 'taken' } }, async (e, box) => {
+  pace.look = 60000;
+  await e.write('m1');
+  const { json } = await e.status('m1', 'checking');
+  await e.ctx.change([{ kind: 'add', c: 'messages', item: { ...json, id: 'twin', folder: 'sent', sendAt: null, sendStatus: null }, srv: { folder: 'sent', unread: false } }], { from: 'server' });
+  await e.db.run(['INSERT INTO places (folder, uid, message) VALUES (7, 70, ?)', ['twin']]);
+  const row = await e.sent('m1');
+  assert.equal(row.srv.folder, 'sent');
+  assert.deepEqual((await e.db.all('SELECT * FROM places')).map((p) => [p.uid, p.message]), [[70, 'm1']]);
+  assert.equal(await e.row('twin'), undefined);
+  assert.deepEqual([box.tries, e.server.length], [1, 0]);
+});
 story('the line breaks in the middle of the text: it certainly did not go out, so it is tried again', { server: { drop: 'middle' } }, async (e, box) => {
   await e.write('m1', { attachments: [await bigFile(e, 14e6)] });
   await until(() => box.tries >= 2, 'a second try', 15000);
@@ -432,4 +444,21 @@ test('closing the app while a message goes out lets it finish', { timeout: 30000
   await closing;
   assert.equal(await e.folder('m1'), 'sent');
   await box.close();
+});
+test('the phone is asked to wake the app for what waits, and then it goes out without the app being opened', { timeout: 20000 }, async (t) => {
+  const box = await smtp(), a = await setup({ box }), at = Date.now() + 700, wake = async (e) => (await e.db.meta('wake'))?.outbox ?? null;
+  await a.write('m1', { folder: 'scheduled', sendAt: at }); await a.write('m2', { folder: 'scheduled', sendAt: at + 7200000 });
+  await until(async () => (await wake(a)) === at, 'the alarm');
+  await a.set('m1', { sendAt: at + 100 });
+  await until(async () => (await wake(a)) === at + 100, 'the later alarm');
+  await a.stop(); a.host.db.close();
+  const b = await setup({ box, dir: a.dir }); // nobody calls start() here
+  t.after(async () => { await b.stop(); await box.close(); });
+  assert.equal(box.tries, 0);
+  await b.sent('m1');
+  await until(async () => (await wake(b)) === at + 7200000, 'the alarm for the next one');
+  assert.equal(box.mail.length, 1);
+  assert.equal(b.server.length, 1, 'and it is filed');
+  await b.commit({ kind: 'remove', c: 'messages', id: 'm2' });
+  await until(async () => (await wake(b)) === null, 'no alarm');
 });

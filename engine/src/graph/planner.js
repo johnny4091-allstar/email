@@ -8,7 +8,7 @@ import { toBase64 } from '../mime/bytes.js';
 import { graphFor } from './client.js';
 import { prop, block, escape, first } from '../planner/lines.js';
 import { readSeries, editIcs, eventsOf, meetingLink } from '../planner/ical.js';
-import { zoneOf, zoneName, deviceZone, localDate, UTC, DAY, HOUR } from '../planner/zones.js';
+import { zoneOf, zoneName, deviceZone, localDate, UTC, DAY } from '../planner/zones.js';
 import { timeStamp, dateStamp } from '../planner/rules.js';
 import { ridOf, wallsOf } from '../planner/model.js';
 import { splitName } from '../planner/vcard.js';
@@ -52,9 +52,11 @@ export function createGraphPlanner(ctx) {
 
   // --- reading --------------------------------------------------------------------------------------------
   const momentOf = (t) => { const s = String(t?.dateTime || t || ''); return Date.parse(/Z$|[+-]\d\d:\d\d$/.test(s) ? s : `${s.slice(0, 23)}Z`); };
+  /** Whole days may come as midnight in the zone they were made in. */
+  const midnight = (m) => Math.round(m / DAY) * DAY;
   const zoneFor = (e) => zoneOf(zoneName(e?.recurrence?.range?.recurrenceTimeZone)) || zoneOf(zoneName(e?.originalStartTimeZone)) || UTC;
-  const wallOf = (t, allDay, zone) => { const m = momentOf(t); return allDay ? Math.floor((m + HOUR) / DAY) * DAY : m + zone.offset(m); };
-  function timeProp(name, m, allDay, zone) { return allDay ? prop(name, dateStamp(Math.floor((m + HOUR) / DAY) * DAY), { VALUE: 'DATE' }) : zone === UTC ? prop(name, `${timeStamp(m)}Z`) : prop(name, timeStamp(m + zone.offset(m)), { TZID: zone.id }); }
+  const wallOf = (t, allDay, zone) => { const m = momentOf(t); return allDay ? midnight(m) : m + zone.offset(m); };
+  function timeProp(name, m, allDay, zone) { return allDay ? prop(name, dateStamp(midnight(m)), { VALUE: 'DATE' }) : zone === UTC ? prop(name, `${timeStamp(m)}Z`) : prop(name, timeStamp(m + zone.offset(m)), { TZID: zone.id }); }
   const linkOf = (e) => e.onlineMeeting?.joinUrl || e.onlineMeetingUrl || null;
   /** The same event as iCalendar, so repeats, changed days and answers are read by the same code as everywhere else. */
   function component(e, { who, master, uid }) {
@@ -175,7 +177,11 @@ export function createGraphPlanner(ctx) {
   }
   async function answer(account, id, status, wish) {
     const sendResponse = wish?.kind === 'reply';
-    await wrap(() => line(account).post(`/me/events/${enc(id)}/${ACTION[status]}`, { sendResponse, ...(sendResponse && wish.comment && { comment: wish.comment }) }, { once: false }));
+    try { await wrap(() => line(account).post(`/me/events/${enc(id)}/${ACTION[status]}`, { sendResponse, ...(sendResponse && wish.comment && { comment: wish.comment }) }, { once: true })); } catch (e) {
+      if (!e?.maybe) throw e;
+      const now = await get(account, id); // the connection broke: when the answer is there, the organiser was told with it
+      if (now && ACTION[status] !== { accepted: 'accept', declined: 'decline', tentativelyAccepted: 'tentativelyAccept' }[now.responseStatus?.response]) throw e;
+    }
   }
   const NOTE = 'Only the organiser can change this meeting. Your answer and your reminder were saved.';
   async function update(account, home, item, edits, { who, wish }) {
@@ -243,11 +249,16 @@ export function createGraphPlanner(ctx) {
     return { ...(made.recurrence ? await whole(account, made) : pack(raw)), told: !!wish && !away, ...(hold.length && { kept: hold }) };
   }
   const events = {
-    kind: 'graph', tells: 'always',
+    kind: 'graph', tells: 'always', names: true,
     discover: async () => ({ addresses: [], at: Date.now() }),
     homes: async (account) => (await all(account, '/me/calendars?$top=100')).map((c) => ({ key: c.id, name: c.name, color: /^#[0-9a-f]{6}$/i.test(c.hexColor || '') ? lower(c.hexColor) : COLOURS[c.color] || null, readOnly: c.canEdit === false, primary: !!c.isDefaultCalendar, main: !!c.isDefaultCalendar })),
     changes, fetch, read, update, create,
     reads: (raw) => typeof raw === 'string' && raw.startsWith('{"master":'),
+    toIcs: (raw, who) => toIcs(JSON.parse(raw), who),
+    /** An invitation to another address that was put here: for Microsoft it is an event of our own. */
+    copied: (raw) => { const m = JSON.parse(raw).master; return m?.isOrganizer !== false && !(m?.attendees || []).length; },
+    /** The answer is in the calendar already; now its organiser hears of it. */
+    answer: (account, home, row, wish) => answer(account, JSON.parse(row.raw).master.id, wish.status, wish),
     newKey: (home, json, id) => `new/${id}`,
     stays: (json, days) => (json.guests?.length ? 'A meeting with guests cannot move to another calendar, because Microsoft would cancel it for everyone.' : days ? 'This repeating event has changed days, so it cannot move to another Microsoft calendar.' : null),
     async remove(account, home, item, { wish } = {}) {
@@ -275,7 +286,6 @@ export function createGraphPlanner(ctx) {
   /** Labels Microsoft has no place for: every address is an address, and numbers are for home, work or the pocket. */
   const place = (label) => (/mobile|cell|handy/i.test(label) ? 'Mobile' : /home|private/i.test(label) ? 'Home' : 'Work');
   function phonesFor(list) { const out = { Mobile: [], Work: [], Home: [] }; for (const p of (list || []).filter((x) => x.value)) out[place(p.label) === 'Mobile' && out.Mobile.length ? 'Work' : place(p.label)].push(p.value); return out; }
-  const fit = (json) => { const p = phonesFor(json.phones); return { ...json, emails: (json.emails || []).filter((x) => x.value).map((x) => ({ label: 'Email', value: x.value })), phones: ['Mobile', 'Work', 'Home'].flatMap((label) => p[label].map((value) => ({ label, value }))) }; };
   function contactOf(set, old = {}) {
     const b = {};
     if ('name' in set) { const { given, family } = splitName(set.name || ''); Object.assign(b, { displayName: set.name || '', givenName: given, surname: family }); }
@@ -295,7 +305,7 @@ export function createGraphPlanner(ctx) {
     return kept.length ? { kept, note: `Microsoft keeps three email addresses and a few phone numbers for a contact. The others of “${String(made.displayName || '').slice(0, 80)}” stay on this device.` } : {};
   }
   const contacts = {
-    kind: 'graph', local: ['favourite'], fit,
+    kind: 'graph', names: true, local: ['favourite'],
     discover: async () => ({ addresses: [], at: Date.now() }),
     homes: async (account) => [{ key: 'contacts', name: 'Contacts', main: true, primary: true, readOnly: false }, ...(await all(account, '/me/contactFolders?$top=100')).filter((f) => f.displayName !== 'Contacts' || f.parentFolderId).map((f) => ({ key: f.id, name: f.displayName, readOnly: false }))],
     read: readContact, newKey: (home, json, id) => `new/${id}`,

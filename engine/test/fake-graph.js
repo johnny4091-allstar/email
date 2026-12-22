@@ -13,7 +13,8 @@
 //     subject, body, people and extended properties of such a message can be changed (the rule from 31 December 2026).
 //   - sending answers 202 at once; the message stands in Drafts for a moment and then in Sent Items.
 // What it only assumes, because the documentation does not say:
-//   - POST to a folder with 0x0E07 gives a message that is not a draft and keeps 0x0E06/0x0039 as its dates.
+//   - POST to a folder with 0x0E07 gives a message that is not a draft and keeps 0x0E06/0x0039 as its dates
+//     (`rules.draftsOnly` makes a draft of it all the same).
 //   - files can be added to such a message afterwards (`rules.filesLater = false` refuses that).
 //   - the Message-ID of the MIME text is kept by sendMail and by drafts (`rules.keepsMessageId = false` gives a new one).
 //   - DELETE takes a message away at once (`rules.deleteTo`: 'trash' or 'recoverable' keeps it there first).
@@ -328,7 +329,7 @@ export class FakeGraph {
     if (this.rules.refuseHeaders && props['String 0x007D']) throw new Problem(400, 'ErrorInvalidRequest');
     return this.add(folder.id, {
       subject: b.subject, html: b.body?.contentType === 'html' ? b.body.content : '', text: b.body?.contentType === 'text' ? b.body.content : '', from: b.from?.emailAddress || { name: 'Ann', address: 'ann@outlook.test' }, sender: b.sender?.emailAddress, to: list(b.toRecipients), cc: list(b.ccRecipients), bcc: list(b.bccRecipients), replyTo: list(b.replyTo),
-      msgid: b.internetMessageId?.replace(/[<>]/g, ''), at: time('SystemTime 0x0E06'), sentAt: time('SystemTime 0x0039'), read: b.isRead ?? !!(Number(flags) & 1), flag: b.flag?.flagStatus === 'flagged', draft: flags === undefined || !!(Number(flags) & 8), importance: b.importance, props, files: (b.attachments || []).map((f) => ({ id: `att-${++this.n}`, ...f })),
+      msgid: b.internetMessageId?.replace(/[<>]/g, ''), at: time('SystemTime 0x0E06'), sentAt: time('SystemTime 0x0039'), read: b.isRead ?? !!(Number(flags) & 1), flag: b.flag?.flagStatus === 'flagged', draft: !!this.rules.draftsOnly || flags === undefined || !!(Number(flags) & 8), importance: b.importance, props, files: (b.attachments || []).map((f) => ({ id: `att-${++this.n}`, ...f })),
     });
   }
   async #mime(r, folder) {

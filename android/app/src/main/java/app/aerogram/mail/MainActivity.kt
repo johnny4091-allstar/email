@@ -108,12 +108,12 @@ class MainActivity : ComponentActivity(), Face {
     fun say(words: String) = Toast.makeText(this, words, Toast.LENGTH_LONG).show()
 
     // --- life --------------------------------------------------------------------------------------------------
-    override fun onCreate(saved: Bundle?) {
+    override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
-        super.onCreate(saved)
+        super.onCreate(savedInstanceState)
         colours()
-        kept = saved?.getString("kept"); camera = saved?.getString("camera")
-        root = object : FrameLayout(this) {}.apply { setBackgroundResource(R.drawable.night) }
+        kept = savedInstanceState?.getString("kept"); camera = savedInstanceState?.getString("camera")
+        root = FrameLayout(this).apply { setBackgroundResource(R.drawable.night) }
         setContentView(root, ViewGroup.LayoutParams(-1, -1))
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, all -> bars(all) }
         onBackPressedDispatcher.addCallback(this, back)
@@ -125,26 +125,26 @@ class MainActivity : ComponentActivity(), Face {
         open()
         app.engine.attach(this)
         // A letter from outside is taken once, not again when Android brings the app back from its list.
-        if (saved == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) came(intent)
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) came(intent)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); came(intent) }
     override fun onStart() { super.onStart(); shown = true; view?.onResume(); app.engine.tell("resume") }
-    override fun onResume() { super.onResume(); app.signIn.resumed(); shell?.event("settings", null); limits() }
+    override fun onResume() { super.onResume(); app.signIn.resumed(); Peek.over(app); shell?.event("settings", null); limits() }
     override fun onPause() { super.onPause(); app.signIn.paused(); shell?.event("leaving", null) }
     override fun onStop() { super.onStop(); shown = false; view?.onPause() }
-    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("kept", kept); out.putString("camera", camera) }
+    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putString("kept", kept); outState.putString("camera", camera) }
     override fun onDestroy() {
         if (app.screen === this) app.screen = null
         app.engine.detach(this)
-        listOf(onPick).forEach { it?.invoke(emptyList()) }; onSave?.invoke(null); onResult?.invoke(RESULT_CANCELED, null)
+        onPick?.invoke(emptyList()); onSave?.invoke(null); onResult?.invoke(RESULT_CANCELED, null)
         view?.let { root.removeView(it); it.destroy() }; view = null
         super.onDestroy()
     }
     /** Turning the phone, a new size, another language or look never start this screen again: a letter being written stays as it is. */
-    override fun onConfigurationChanged(now: Configuration) {
+    override fun onConfigurationChanged(newConfig: Configuration) {
         theme.applyStyle(R.style.Theme_Aerogram, true)
-        super.onConfigurationChanged(now)
-        view?.settings?.textZoom = (now.fontScale * 100).toInt()
+        super.onConfigurationChanged(newConfig)
+        view?.settings?.textZoom = (newConfig.fontScale * 100).toInt()
         colours()
     }
 
@@ -270,7 +270,8 @@ class MainActivity : ComponentActivity(), Face {
             app.main.post {
                 if (!shown || isFinishing) return@post
                 app.prefs.edit().putLong(WARNED, System.currentTimeMillis()).apply()
-                AlertDialog.Builder(this).setTitle(R.string.limits_title).setMessage(R.string.limits_text).setPositiveButton(R.string.limits_open) { _, _ -> page("battery") }.setNegativeButton(R.string.not_now, null).show()
+                val pageless = Background.pageless(this)
+                AlertDialog.Builder(this).setTitle(R.string.limits_title).setMessage(if (pageless) R.string.pageless_text else R.string.limits_text).setPositiveButton(if (pageless) R.string.update_webview else R.string.limits_open) { _, _ -> page(if (pageless) "webview" else "battery") }.setNegativeButton(R.string.not_now, null).show()
             }
         }
     }

@@ -50,9 +50,12 @@ export async function smtp(options = {}) {
 
 export const quick = () => Object.assign(pace, { retry: [60, 120, 200], refused: [60, 120, 200], limit: 300, quiet: 60, most: 300, tick: 40, look: 0, again: 30, lease: { android: 400, other: 200 } });
 
+const dirs = new Set();
+process.on('exit', () => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 /** An engine without network parts. `sent` stands for the server's folders: [{ folder, raw, message, … }]. */
 export async function setup({ box, dir = mkdtempSync(join(tmpdir(), 'aero-out-')), savesSent = false, platform = 'test', now = {}, sync = {} } = {}) {
   quick();
+  dirs.add(dir);
   const notes = [], events = [], logs = [], state = { online: true, login: { user: 'alice', pass: 'secret' }, append: null, find: null, ...now };
   const host = nodeHost({ dir, platform, shell: { notify: async (n) => { notes.push(n); } } });
   host.online = () => state.online;

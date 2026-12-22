@@ -9,6 +9,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -29,7 +30,6 @@ import kotlin.concurrent.thread
  */
 @RunWith(RobolectricTestRunner::class)
 class EngineTest {
-    private val DEBUG = true
     @get:Rule val folder = TemporaryFolder()
     private val root = File(System.getProperty("aerogram.root")!!); private val engine = File(root, "build/android/engine/engine.js")
     private val server = System.getProperty("aerogram.testServer").orEmpty().split(',').takeIf { it.size == 2 }
@@ -44,10 +44,10 @@ class EngineTest {
     @After fun close() { pages.forEach { it.close() }; threads.shutdownNow() }
 
     /** What Engine.kt does with a WebView, done with a Node process. */
-    private inner class Page(val background: Boolean) : Out {
+    private inner class Page(val background: Boolean, script: File = engine) : Out {
         val logs = mutableListOf<String>(); val notes = mutableListOf<JSONObject>(); val toUi = mutableListOf<JSONObject>(); var alarm = -1L; @Volatile var done = 0; @Volatile var ready = false
         private val numbers = AtomicInteger(); private val order = Executors.newSingleThreadExecutor(); private val dbThread = Executors.newSingleThreadExecutor()
-        private val node = ProcessBuilder("node", "--no-warnings", File(root, "android/app/src/test/node/page.mjs").path, engine.path).redirectError(File(folder.root, "node.log")).start()
+        private val node = ProcessBuilder("node", "--no-warnings", File(root, "android/app/src/test/node/page.mjs").path, script.path).redirectError(File(folder.root, "node.log")).start()
         private val to = node.outputStream.buffered(1 shl 20)
         val database = Database(File(folder.root, "mail.db"))
         private val phone = object : Phone {
@@ -61,13 +61,11 @@ class EngineTest {
             pages += this
             thread(isDaemon = true) {
                 val from = DataInputStream(node.inputStream.buffered(1 shl 20))
-                try { while (true) { val kind = from.read(); if (kind < 0) break; val b = ByteArray(Integer.reverseBytes(from.readInt())); from.readFully(b); trace("<", kind, b); order.execute { if (kind == 0) bridge.text(String(b)) else bridge.frame(b) } } } catch (_: Exception) { }
+                try { while (true) { val kind = from.read(); if (kind < 0) break; val b = ByteArray(Integer.reverseBytes(from.readInt())); from.readFully(b); order.execute { if (kind == 0) bridge.text(String(b)) else bridge.frame(b) } } } catch (_: Exception) { }
             }
-            thread(isDaemon = true) { val c = node.waitFor(); File("/tmp/claude-0/s/891158637962/scratchpad/android/trace.log").appendText("EXIT $c\n") }
             until("hello") { ready }
         }
-        private fun trace(way: String, kind: Int, b: ByteArray) { if (DEBUG) File("/tmp/claude-0/s/891158637962/scratchpad/android/trace.log").appendText("${System.currentTimeMillis() % 1000000} $way ${if (kind == 0) String(b).take(400) else "bytes ${frameNumber(b)} " + String(b, 5, b.size - 5).take(200)}\n") }
-        private fun put(kind: Int, b: ByteArray, length: Int = b.size) = trace(">", kind, b).let { synchronized(to) { quietly { to.write(kind); for (i in 0..3) to.write(length shr (8 * i)); to.write(b, 0, length); to.flush() } } }
+        private fun put(kind: Int, b: ByteArray, length: Int = b.size) = synchronized(to) { quietly { to.write(kind); for (i in 0..3) to.write(length shr (8 * i)); to.write(b, 0, length); to.flush() } }
         override fun text(text: String) = put(0, text.toByteArray())
         override fun bytes(number: Int, kind: Int, data: ByteArray, length: Int) = put(1, frame(number, kind, data, length))
         fun tell(name: String, data: Any? = null) = text(event(name, data))
@@ -92,6 +90,14 @@ class EngineTest {
         assertTrue("${page.logs + back.logs}", (page.logs + back.logs).none { it.startsWith("error") })
     }
 
+    /** The page that tries the bridge on a phone (-PstandIn): it must itself be right. */
+    @Test fun `the stand-in page finds every part working`() {
+        val page = Page(background = false, script = File(root, "android/app/src/standin/engine.js")); fun words() = synchronized(page.logs) { page.logs.filter { "stand-in" in it } }
+        until("the checks", 20) { words().any { "checks finished" in it } }; val all = words().joinToString("\n")
+        assertFalse(all, "FAILED" in all || "WRONG" in all); assertTrue(all, "\"n\":1" in all && "3 MB there and back" in all && "first start" in all)
+        page.tell("ui-open", mapOf("page" to 1)); assertEquals("unsupported", page.call("init").getJSONObject("error").getString("code"))
+    }
+
     @Test fun `receives, reads and sends real mail`() {
         assumeTrue("needs -PtestServer", server != null); val base = server!![1].toInt()
         val front = Page(background = false); front.tell("ui-open", mapOf("page" to 1)); front.result("init")
@@ -104,7 +110,7 @@ class EngineTest {
 
         // A letter with a file of 700 KB, which takes the way of the binary frames, from Alice to Bob.
         val mark = "Lunch ${System.nanoTime()}"; val content = ByteArray(700_000) { (it * 17).toByte() }
-        val file = front.result("attachData", mapOf("name" to "Grüße.bin", "type" to "application/octet-stream", "bytes" to JSONObject(json(content)).getString("\$b"))).let { JSONObject().put("id", it.getString("id")).put("name", it.getString("name")).put("type", it.getString("type")).put("size", it.getInt("size")) }
+        val file = front.call("attachData", mapOf("name" to "Grüße.bin", "type" to "application/octet-stream", "bytes" to JSONObject(json(content)).getString("\$b"))).getJSONArray("result").getJSONObject(0).let { JSONObject().put("id", it.getString("id")).put("name", it.getString("name")).put("type", it.getString("type")).put("size", it.getInt("size")) }
         val letter = mapOf("id" to "m-test-1", "account" to a, "folder" to "outbox", "thread" to "t-1", "from" to mapOf("name" to "Alice", "email" to "alice@aurora.test"), "to" to listOf(mapOf("name" to "Bob", "email" to "bob@aurora.test")), "cc" to emptyList<Any>(), "bcc" to emptyList<Any>(),
             "subject" to mark, "preview" to "Zwölf Uhr?", "html" to "<p>Zwölf Uhr? 😀</p>", "date" to System.currentTimeMillis(), "sendAt" to System.currentTimeMillis(), "size" to 10, "unread" to false, "attachments" to listOf(file))
         front.result("commit", mapOf("ops" to listOf(mapOf("kind" to "add", "c" to "messages", "item" to letter))))
@@ -119,6 +125,10 @@ class EngineTest {
         println("background: open ${back.lines.count}, notes ${back.notes.size}, logs: ${back.logs}")
         assertEquals("still once", 1, arrived(mark, back.apply { tell("ui-open", mapOf("page" to 1)) }).size)
         assertEquals("no connection is left after a background run", 0, back.lines.count)
+        // The look without the engine (Peek) understands what the engine wrote down, and gets the same numbers from the same servers.
+        val db = Database(File(folder.root, "mail.db")); val boxes = Peek.mailboxes(db); assertEquals(listOf(true, false), boxes.map { it.direct }); val reach = Reach({ trust.sslSocketFactory() }, client.hostnameVerifier)
+        for (b in boxes) { val now = Peek.ask(reach, b, "app-password-1"); println("peek: known ${b.known}, next ${now.next}, unread ${now.unread}"); assertEquals("the engine is up to date", b.known, now.next) }; assertTrue("Bob got a letter", boxes[1].known > 1)
+        try { Peek.ask(reach, boxes[0], "wrong"); fail("a wrong password") } catch (_: Refused) { }; db.close()
         assertFalse(File(folder.root, "s.json").readText().contains("app-password-1"))
     }
 }

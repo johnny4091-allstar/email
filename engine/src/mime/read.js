@@ -56,12 +56,12 @@ export function finish({ texts, files, calendars = [], encrypted = null, subject
   const forward = FORWARD.test(subject), body = assemble(texts, { forward });
   if (encrypted && !body.text) Object.assign(body, { text: NOTE[encrypted], html: `<p>${escape(NOTE[encrypted])}</p>`, note: encrypted });
   let invite = null, ics = null;
-  for (const c of calendars) {
-    const found = readInvite(c.text, c.leaf.params?.method);
+  const asked = calendars.slice(0, 20).map((c) => ({ ...c, found: readInvite(c.text, c.leaf.params?.method) })); // nobody sends more in good faith
+  for (const { found, ...c } of asked) {
     if (found && ASKS.test(found.method) && (!invite || (c.leaf.alternative && found.uid === invite.uid))) { invite = found; ics = c.text; }
   }
   const used = inlineIds(body.html), names = new Set();
-  const list = files.filter((f) => !(invite && isCalendar(f.type) && calendars.some((c) => c.leaf.part === f.part && readInvite(c.text)?.uid === invite.uid))).map((f, i) => {
+  const list = files.filter((f) => !(invite && isCalendar(f.type) && asked.some((c) => c.leaf.part === f.part && c.found?.uid === invite.uid))).map((f, i) => {
     const cid = contentId(f.cid), type = typeFor(f.filename, f.type);
     let name = nameFor(f, i, subject);
     for (let n = 2; names.has(name.toLowerCase()) && n < 100; n++) name = nameFor({ ...f, filename: nameFor(f, i, subject).replace(/(\.[^.]*)?$/, (e) => ` (${n})${e}`) }, i);

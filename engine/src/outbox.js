@@ -86,7 +86,28 @@ export function createOutbox(ctx) {
     } finally {
       const { t } = (await db.get(`SELECT MIN(sendat) AS t FROM messages WHERE sendat > ? AND deleted = 0 AND folder IN ('outbox', 'scheduled')`, [Date.now()])) || {};
       poke(t ? t - Date.now() + 5 : pace.tick);
+      await alarm();
     }
+  }
+  /** Have the app woken for what waits here, should it be closed or asleep by then. */
+  async function alarm() {
+    if (stopped || !host.wakeAt) return;
+    const now = Date.now(), soon = (ms) => Math.ceil((now + ms) / (5 * MINUTE)) * 5 * MINUTE, times = []; // rounded, so that it is not written down again and again
+    for (const r of await db.all("SELECT sendat, sending, json FROM messages WHERE deleted = 0 AND (folder IN ('outbox', 'scheduled') OR sending IS NOT NULL) AND COALESCE(sending, '') != 'draft'")) {
+      const { sendStatus: s } = JSON.parse(r.json), at = r.sending === null ? Math.max(r.sendat || 0, s?.next || 0) : 0;
+      if (s?.state !== 'unsure') times.push(at > now ? at : soon(s?.state === 'waiting' ? 30 * MINUTE : 5 * MINUTE)); // what is due is done right now; this is for the case that the app is stopped
+    }
+    for (const { v } of await db.all("SELECT v FROM meta WHERE k LIKE 'raw:%'")) { const { next } = JSON.parse(v); times.push(next > now ? next : soon(30 * MINUTE)); }
+    await host.wakeAt('outbox', times.length ? Math.min(...times) : null);
+  }
+  /** The time has come. This also happens in a background run, where start() is never called; it waits for what this returns. */
+  async function woken({ keys } = {}) {
+    if (stopped || (keys && !keys.includes('outbox'))) return;
+    try {
+      await ready();
+      for (const { id } of await store.accounts()) { await once(`send:${id}`, () => sendAll(id)); await once(`rest:${id}`, () => finishAll(id)); }
+    } catch (e) { oops('outbox', e); }
+    await alarm().catch((e) => oops('outbox', e));
   }
   /** What waits here must not disappear because its draft was deleted at the server. Only the person can take it away. */
   async function protect() {
@@ -362,7 +383,11 @@ export function createOutbox(ctx) {
     const [{ changes }] = await db.run(["UPDATE messages SET sending = 'sent' WHERE id = ? AND sending = ?", [id, row.sending]]);
     if (!changes) return;
     await db.run(['SELECT 1', []], ...met(json, json.date));
-    if (other) await write(() => ctx.change([{ kind: 'remove', c: 'messages', id: other }], { from: 'server' })); // the same message, found under another row: this one has everything
+    if (other) await write(async () => { // the same message, found under another row: this one has everything, and takes over its place on the server
+      const twin = await store.row(other), free = !!twin?.srv && !(await db.get('SELECT 1 FROM places WHERE message = ?', [id]));
+      if (free) await db.run(['UPDATE places SET message = ? WHERE message = ?', [id, other]]);
+      await ctx.change([{ kind: 'remove', c: 'messages', id: other }, ...(free ? [{ kind: 'set', c: 'messages', id, patch: {}, srv: twin.srv }] : [])], { from: 'server' });
+    });
     await arrived(account, id, { item: json, ...content }, { date: json.folder === 'sent' ? json.date : json.sendStatus?.since || Date.now() });
     await file(account, id);
   }
@@ -537,6 +562,7 @@ export function createOutbox(ctx) {
       touch(id);
     }
   }
+  offs.push(host.on('wake', woken));
   const wakeAll = async () => { for (const a of await store.accounts()) eager.add(a.id); for (const [k, p] of paused) if (p.next) paused.set(k, { ...p, next: 0 }); poke(); };
 
   return {
@@ -594,6 +620,7 @@ export function createOutbox(ctx) {
         if (op.c === 'messages') await onMessage(op, before, after);
         else if (op.c === 'accounts' && after) { eager.add(after.id); poke(); }
       }
+      if (changes.some(({ op, before, after }) => op.c === 'messages' && [before, after].some((m) => LOCAL.includes(m?.folder)))) await alarm().catch((e) => oops('outbox', e));
     },
     async start() {
       await ready();
@@ -613,6 +640,7 @@ export function createOutbox(ctx) {
         await once(`send:${account.id}`, () => sendAll(account.id));
         await once(`draft:${account.id}`, () => saveAll(account.id, { now: true }));
         for (const r of await db.all("SELECT id FROM messages WHERE sending = 'sent' AND account = ? AND deleted = 0", [account.id])) await file(account, r.id);
+        await alarm();
       } catch (e) { oops(`outbox (${reason})`, e); }
     },
     async removeAccount(account) {

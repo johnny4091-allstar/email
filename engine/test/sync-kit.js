@@ -28,7 +28,7 @@ const free = (p) => new Promise((done) => { const s = net.createServer().once('e
 let server = null, own = null, users = 0;
 const userName = (n) => `u${process.pid}x${n}@aurora.test`;
 /** Dovecot reads its list of users again only when a second has passed, so all of them are made before anybody signs in. */
-const makeUsers = () => appendFileSync(`${server.dir}/users`, Array.from({ length: 60 }, (_, i) => `${userName(i + 1)}:{PLAIN}${PASS}::::::\n`).join(''));
+const makeUsers = () => appendFileSync(`${server.dir}/users`, Array.from({ length: 240 }, (_, i) => `${userName(i + 1)}:{PLAIN}${PASS}::::::\n`).join(''));
 export async function startServer(area) {
   if (process.env.AEROGRAM_TEST_DIR) {
     const dir = process.env.AEROGRAM_TEST_DIR, port = Number(/port = (\d+)\s/.exec(readFileSync(`${dir}/dovecot.conf`, 'utf8'))[1]);
@@ -55,6 +55,9 @@ export async function stopServer() {
 }
 /** A new, empty mailbox. */
 export const newUser = () => userName(++users);
+/** For a process that shares the server of another one. */
+export const useServer = (port) => { server = { port }; };
+export const serverPort = () => server.port;
 export const pathOf = (user, folder = 'INBOX') => (folder === 'INBOX' ? `${server.dir}/mail/${user}/INBOX` : `${server.dir}/mail/${user}/.${folder.replaceAll('/', '.')}`);
 
 /** Close whatever a test opened: apps, other mail programs, proxies. */
@@ -205,7 +208,7 @@ export async function app(list, { dir, start = true, background = false, arrival
 /** Both sides have the same messages in the same folders with the same flags. Returns the differences. */
 export async function differences(x, client, account = x.id) {
   const server_ = [], here = [], names = new Map((await x.ctx.db.all('SELECT ui, path FROM folders WHERE account = ?', [account])).map((r) => [r.ui, r.path]));
-  for (const f of await client.list()) if (!f.flags.has('\\Noselect')) for (const s of await client.subjects(f.path, true)) if (!s.includes('\\Deleted')) server_.push(`${f.path}: ${s}`);
+  for (const f of await client.list()) if (!f.flags.has('\\Noselect')) for (const s of await client.subjects(f.path, true)) if (!s.includes('\\Deleted')) server_.push(`${f.path}: ${s.replace(' \\Draft', '')}`); // the app sets that flag, but does not show it
   for (const m of await x.all(undefined, account)) here.push(`${names.get(m.folder) || m.folder}: ${[m.subject, m.answered && '\\Answered', m.flagged && '\\Flagged', !m.unread && '\\Seen'].filter(Boolean).join(' ')}`);
   const count = (list) => { const c = new Map(); list.forEach((s) => c.set(s, (c.get(s) || 0) + 1)); return c; }, a = count(server_), b = count(here);
   return [...new Set([...a.keys(), ...b.keys()])].filter((k) => (a.get(k) || 0) !== (b.get(k) || 0)).sort().map((k) => `${k} (server ${a.get(k) || 0}, app ${b.get(k) || 0})`);

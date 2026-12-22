@@ -72,7 +72,7 @@ export function createDav(ctx) {
       if (r.status === 429 || r.status === 503) throw new MailError('busy', `The ${words} server is busy. It will be tried again.`);
       let text;
       const read = () => (text ??= textOf(r.body || new Uint8Array(0)));
-      return { status: r.status, url: target, text: read, xml: () => parseXml(read()), etag: header(r, 'etag'), dav: header(r, 'dav') || '' };
+      return { status: r.status, body: r.body || new Uint8Array(0), type: (header(r, 'content-type') || '').split(';')[0].trim().toLowerCase(), url: target, text: read, xml: () => parseXml(read()), etag: header(r, 'etag'), dav: header(r, 'dav') || '' };
     }
     throw new MailError('server', `The ${words} server sent the app in circles.`);
   }
@@ -130,6 +130,7 @@ export function createDav(ctx) {
     const names = [...new Set([login.user, account.email, account.email.split('@')[0]].filter(Boolean))], tries = login.accessToken ? [undefined] : names;
     let refused = null, last = null, reached = false;
     for (const place of await places(account, kind)) for (const user of tries) {
+      if (user === tries[0] && refused) throw refused; // a place that refused every name: more attempts could lock the account
       try {
         const first = await look(account, kind, place, ['D:current-user-principal', 'D:principal-URL', 'D:resourcetype', home], { user });
         if (first.status) { last = trouble(first, kind); reached = true; break; } // no such place here; another name does not help
@@ -245,8 +246,8 @@ export function createDav(ctx) {
    * Bring over what changed. `state` is what the last pass returned, `known` the versions on the device (key -> etag),
    * `take({ items, gone })` stores a part. Returns the new state.
    */
-  async function changes(account, kind, home, state, { known, take, window }) {
-    if (state?.mark && state.mark === home.mark) return state;
+  async function changes(account, kind, home, state, { known, take, window, sure }) {
+    if (!sure && state?.mark && state.mark === home.mark) return state;
     if (state?.token && home.syncs) {
       const s = await since(account, kind, home, state.token);
       if (s) {
@@ -349,7 +350,14 @@ export function createDav(ctx) {
       const saved = Object.keys(inCard).length ? await save(account, 'contacts', home, item.key, item.etag, writeCard(editCard(card, inCard, base))) : item;
       return { ...saved, also: viaCards ? await setGroups(account, home, uid, groups.of(uid), set.groups.filter((g) => !own.includes(g)), groups) : [] };
     },
-    photo: async (account, home, raw) => { const p = cardOf(raw) && photoOf(cardOf(raw)); if (!p?.url) return p; const r = await host.http(p.url, { redirect: 'follow' }); return r.status === 200 && r.body.length < 5e6 ? { type: String(r.headers['content-type'] || 'image/jpeg').split(';')[0], data: toBase64(r.body) } : null; },
+    /** A picture in the card, or one that lies at the same server (iCloud). An address anywhere else in a card is not opened: it would tell a stranger who looks. */
+    async photo(account, home, raw) {
+      const card = cardOf(raw), p = card && photoOf(card);
+      if (!p?.url) return p;
+      if (!/^https:/i.test(p.url) || !trusted(account, p.url)) return null;
+      const r = await ask(account, 'contacts', 'GET', p.url, { user: home.user });
+      return r.status === 200 && r.body.length < 5e6 ? { type: r.type, data: toBase64(r.body) } : null;
+    },
   };
   /** Membership lives in the group's own card. Returns the changed group cards. */
   async function setGroups(account, home, uid, was, want, groups) {

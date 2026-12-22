@@ -49,6 +49,23 @@ test('Undo before the deletion is sent leaves everything as it was', async () =>
   assert.deepEqual(await x.check(), FINE);
 });
 
+for (const kept of [true, false]) test(`Undo after the message was deleted at the server and the answer got lost: ${kept ? 'it is taken back from where Exchange keeps it' : 'it is uploaded again'}`, async () => {
+  let m; const { box, x } = await setup((b) => { if (kept) b.rules.deleteTo = 'recoverable'; m = b.add('inbox', { subject: 'A', read: true, flag: true, at: RECENT }); });
+  const a = await x.find('A');
+  await x.call('body', { id: a.id });
+  await x.commit({ kind: 'remove', id: a.id });
+  await x.later();
+  box.fault((r) => r.path === '/$batch' && /DELETE/.test(r.body), 'cut after', 9); box.fault(/move$/, { status: 500 });
+  await x.pass().catch(() => {});
+  assert.deepEqual([box.in('inbox').length, (await x.store.row(a.id)).deleted], [0, 1]);
+  box.faults = [];
+  await x.commit({ kind: 'add', item: a });
+  await x.pass(); await x.pass();
+  const [back] = box.in('inbox');
+  assert.deepEqual([back.subject, back.read, back.flag, back.at, back.draft, back.id === m.id], ['A', true, 'flagged', RECENT, false, kept]);
+  assert.deepEqual([(await x.all('inbox')).map((v) => v.id), await x.check(), x.arrived], [[a.id], FINE, []]);
+});
+
 test('deleting for good also empties the place Exchange may put it first', async () => {
   let m; const { box, x } = await setup((b) => { b.rules.deleteTo = 'trash'; m = b.add('inbox', { subject: 'A' }); });
   await x.commit({ kind: 'remove', id: (await x.find('A')).id });
@@ -129,6 +146,19 @@ test('a deleted folder goes after a while, and mail in it that was never seen he
   assert.deepEqual(await y.check(), FINE);
 });
 
+for (const code of ['tls', 'cancelled', 'signin']) test(`trouble that says nothing about the wish (${code}) takes nothing back`, async () => {
+  const { boxes, x } = await setup((a) => { a.add('inbox', { subject: 'A' }); a.add('inbox', { subject: 'B' }); }, { names: ['ann', 'ben'] }), { http } = x.host, a = await x.find('A'), b = await x.find('B');
+  await x.commit({ c: 'accounts', id: 'ann', patch: { folders: [{ id: 'f-new', name: 'New' }] } });
+  await x.commit({ id: a.id, patch: { folder: 'f-new' } }, { id: b.id, patch: { account: 'ben', folder: 'archive' } });
+  const { MailError } = await import('../src/util.js');
+  x.host.http = async (url, o) => { if (o.method === 'POST' && (!/batch/.test(url) || /DELETE|move/.test(o.body))) throw new MailError(code, 'Not now.', { retry: false }); return http(url, o); };
+  for (let i = 0; i < 5; i++) for (const n of ['ann', 'ben']) await x.pass(n).catch(() => {});
+  x.host.http = http;
+  assert.deepEqual([(await x.folder('New'))?.id, (await x.find('A')).folder, (await x.find('B', 'ben'))?.folder, x.toasts()], ['f-new', 'f-new', 'archive', []]);
+  for (const n of ['ann', 'ben', 'ann']) await x.pass(n);
+  assert.deepEqual([boxes.ann.in([...boxes.ann.folders.values()].find((f) => f.name === 'New').id).length, boxes.ben.in('archive').length, boxes.ann.messages.size, await x.check()], [1, 1, 1, FINE]);
+});
+
 test('an Archive is made when the mailbox has none', async () => {
   const { box, x } = await setup((b) => { b.folders.delete(b.at('archive').id); b.add('inbox', { subject: 'A' }); });
   await x.commit({ id: (await x.find('A')).id, patch: { folder: 'archive' } });
@@ -204,6 +234,15 @@ test('large files follow in pieces, and an upload that fails leaves nothing behi
   await assert.rejects(x.sync.append(await x.account(), 'archive', raw, {}));
   assert.equal(box.in('archive').length, 1);
   assert.ok(box.requests.every((r) => (r.size || 0) <= 4 * 1048576)); assert.deepEqual(box.trouble, []);
+});
+
+for (const [name, rules, size] of [['makes drafts of everything', { draftsOnly: true }, 10], ['takes no files for mail that is not a draft', { filesLater: false }, 4 * 1048576]]) test(`should Microsoft change the rules (it ${name}), the message stays where it is and nothing is left over`, async () => {
+  const { boxes, x } = await setup((a, b) => { Object.assign(b.rules, rules); a.add('inbox', { subject: 'Go', files: [{ id: 'f', name: 'a.bin', contentType: 'application/pdf', contentBytes: Buffer.alloc(size, 'x').toString('base64') }] }); }, { names: ['ann', 'ben'] });
+  const m = await x.find('Go');
+  await x.commit({ id: m.id, patch: { account: 'ben', folder: 'archive' } });
+  for (const n of ['ann', 'ben', 'ann']) await x.pass(n);
+  assert.deepEqual([boxes.ben.messages.size, boxes.ann.in('inbox').length, (await x.find('Go'))?.id, x.toasts().length], [0, 1, m.id, 1]);
+  assert.deepEqual(await x.check(), FINE);
 });
 
 test('a signed message is not stored in a changed form', async () => {

@@ -8,7 +8,7 @@
 // A lost answer must not lead to a second copy. Every upload is noted before it starts (`meta`) and the copy carries a
 // random token, by which it is found again.
 import PostalMime from 'postal-mime';
-import { MailError, sleep } from '../util.js';
+import { MailError, newId, sleep } from '../util.js';
 import { digest, latin1, toBase64, toBytes, utf8 } from '../mime/bytes.js';
 import { bare, headersOf, idsIn, oneLine, people, peopleIn } from '../mime/message.js';
 import { cleanType, safeName } from '../mime/names.js';
@@ -108,7 +108,7 @@ export function createUpload(ctx, { graph, folders, pull }) {
     if (note) made = await rescue(g, row, note, mail.msgid, name);
     if (!made) {
       const mime = draft && raw.length <= MIME_MAX, { along, after } = divide(mail.files, mime ? 0 : JSON.stringify(describe(mail)).length + mail.headerText.length * 2);
-      note = { account: account.id, folder: ui, token: crypto.randomUUID(), name, whole: !after.length, at: Date.now(), ...(mime && { mime }) };
+      note = { account: account.id, folder: ui, token: newId('u'), name, whole: !after.length, at: Date.now(), ...(mime && { mime }) };
       const save = (patch) => { Object.assign(note, patch); return key ? db.setMeta(key, note) : null; };
       await save({});
       try { made = mime ? await createDraft(g, raw) : await create(g, row, mail, along, { draft, flags, date, token: note.token }); } catch (e) {
@@ -175,7 +175,11 @@ export function createUpload(ctx, { graph, folders, pull }) {
    */
   async function erase(account, gids) {
     const g = graph(account.id), done = new Set(), trash = await folders.byUi(account.id, 'trash');
-    const remove = async (list) => { const got = await g.batch(list.map((x) => ({ method: 'DELETE', url: messageUrl(x) }))); list.forEach((x, i) => { if (!got[i].error || got[i].error.code === 'notfound') done.add(x); }); return got.find((r) => r.error?.retry)?.error; };
+    const remove = async (list) => {
+      const got = await g.batch(list.map((x) => ({ method: 'DELETE', url: messageUrl(x) })));
+      list.forEach((x, i) => { if (!got[i].error || got[i].error.code === 'notfound') done.add(x); });
+      return got.find((r) => r.error?.retry)?.error;
+    };
     let problem = await remove(gids);
     const ask = [...done], left = await g.batch(ask.map((x) => ({ method: 'GET', url: `${messageUrl(x)}?$select=id,parentFolderId` }))), again = ask.filter((_, i) => left[i].data && trash && left[i].data.parentFolderId === trash.path);
     if (again.length) problem = (await remove(again)) || problem;

@@ -1,7 +1,6 @@
 package app.aerogram.mail
 
 import android.annotation.SuppressLint
-import android.net.Uri
 import android.os.SystemClock
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -12,6 +11,9 @@ import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -20,15 +22,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 
+/** How a background run ended: everything done; cut short by time, Android or a crash; or the page did not get going at all. */
+enum class Ran { WHOLE, CUT, NO_PAGE }
+
 /** The page people see, as the engine's holder knows it. */
 interface Face { fun post(text: String); fun reload(); fun broken(words: String) }
+
+/** A hidden page. What it says goes to `heard`; `gone` when Android or a crash has ended it. Main thread only. */
+interface Sheet { fun load(); fun post(text: String); fun post(bytes: ByteArray); fun close() }
+class Ears(val text: (String) -> Unit, val bytes: (ByteArray) -> Unit, val gone: (crashed: Boolean) -> Unit)
 
 /**
  * The one place that owns the engine page and the database, for the whole process. Never two at once.
  * It is made when the interface opens or when background work begins, and lives on while there is an interface.
  * Main thread only, except `tell`.
  */
-class Engine(private val app: App) {
+class Engine(private val app: App, private val problem: () -> String? = { Pages.problem(app) }, private val sheet: (Ears) -> Sheet = { WebSheet(app, it) }) {
     private var page: Page? = null
     private var face: Face? = null
     private var faceLink: Any? = null
@@ -38,6 +47,7 @@ class Engine(private val app: App) {
     private val falls = ArrayDeque<Long>()
     private val oneRun = Mutex()
     private val numbers = AtomicInteger()
+    private companion object { const val HELLO = 25_000L } // docs/ANDROID-BRIDGE.md: later than this the page is not going to start
 
     // --- the interface ---------------------------------------------------------------------------------
     fun attach(f: Face) { face = f; page?.background = false; ensure() }
@@ -63,15 +73,17 @@ class Engine(private val app: App) {
     // --- its life ----------------------------------------------------------------------------------------
     private fun ensure(background: Boolean = false): Page? {
         page?.let { return it }
-        if (Pages.problem(app) != null) return null
-        return try { Page(background).also { page = it; it.load() } } catch (e: RuntimeException) { app.log("error", "engine page: ${e.javaClass.simpleName}"); null }
+        if (problem() != null) return null
+        return try { Page(background && face == null).also { page = it; it.start() } } catch (e: RuntimeException) { app.log("error", "engine page: ${e.javaClass.simpleName}"); null }
     }
     private fun gone(p: Page, crashed: Boolean) {
         app.log("error", "engine page stopped (${if (crashed) "crash" else "memory"})")
         p.close()
         if (page !== p) return
-        page = null; early.clear(); faceLink = null
-        p.finished?.complete(false)
+        page = null; faceLink = null
+        // What the person asked for waits for the next page. All else starts anew there; a button in a notification comes again through WorkManager.
+        late.addAll(0, early.filter { it.first in setOf("open", "compose", "signed-in") }); early.clear()
+        p.finished?.complete(null)
         val now = SystemClock.elapsedRealtime()
         falls.addLast(now); while (falls.isNotEmpty() && falls.first() < now - 60_000) falls.removeFirst()
         val f = face ?: return
@@ -80,38 +92,51 @@ class Engine(private val app: App) {
     }
 
     /**
-     * One pass in the background. `events` go to the engine first (a button in a notification). False when it did not get to the end.
-     * Runs wait for each other; an engine that serves the interface does the work and stays.
+     * One pass in the background. `events` go to the engine first (a button in a notification).
+     * Runs wait for each other; an engine that serves the interface does the work and stays. A page that dies gets a second chance:
+     * what it had done of `events` it knows by their key.
      */
-    suspend fun run(reason: String, events: List<Pair<String, Any?>> = emptyList()): Boolean = oneRun.withLock {
+    suspend fun run(reason: String, events: List<Pair<String, Any?>> = emptyList()): Ran = oneRun.withLock {
         withContext(Dispatchers.Main.immediate) {
-            val p = ensure(background = true) ?: return@withContext false
-            val finished = CompletableDeferred<Boolean>()
-            p.finished = finished
-            events.forEach { (name, data) -> send(name, data) }
-            send("run", mapOf("background" to true, "reason" to reason))
-            var whole: Boolean? = null
-            try { whole = withTimeoutOrNull(9 * 60_000L) { finished.await() } } finally {
-                withContext(NonCancellable) {
-                    if (whole == null && page === p) { // out of time, or Android wants the phone back
-                        if (p.background) { if (p.ready) p.text(event("stop")); p.stopping = true }
-                        withTimeoutOrNull(5_000) { finished.await() }
-                    }
-                    p.finished = null
-                    if (page === p && (p.background || p.stopping)) { page = null; p.close(); if (face != null || early.isNotEmpty()) ensure() }
+            val alone = face == null
+            val ran = once(reason, events) ?: once(reason, events) ?: Ran.NO_PAGE
+            if (ran == Ran.NO_PAGE) app.log("warn", "engine page: does not run in the background")
+            if (alone) Background.page(app, ran != Ran.NO_PAGE)
+            ran
+        }
+    }
+    /** Null when the page died. */
+    private suspend fun once(reason: String, events: List<Pair<String, Any?>>): Ran? = coroutineScope {
+        val p = ensure(background = true) ?: return@coroutineScope Ran.NO_PAGE
+        val finished = CompletableDeferred<Ran?>()
+        p.finished = finished
+        events.forEach { (name, data) -> send(name, data) }
+        send("run", mapOf("background" to true, "reason" to reason))
+        val watch = launch { delay(HELLO); if (p.background && !p.ready) finished.complete(Ran.NO_PAGE) }
+        var ran: Ran? = Ran.CUT; var ended = false
+        try { withTimeoutOrNull(9 * 60_000L) { ran = finished.await(); ended = true } } finally {
+            watch.cancel()
+            withContext(NonCancellable) {
+                if (!ended && page === p) { // out of time, or Android wants the phone back
+                    if (p.background) { if (p.ready) p.text(event("stop")); p.stopping = true }
+                    if (p.ready) withTimeoutOrNull(5_000) { finished.await() }
+                }
+                p.finished = null
+                if (page === p && (p.background || p.stopping)) {
+                    page = null; p.close()
+                    early.removeAll { it.first == "run" || it.first == "notification" } // WorkManager brings them again; they must not start a page nobody waits for
+                    if (face != null || early.isNotEmpty()) ensure()
                 }
             }
-            whole == true
         }
+        ran
     }
 
     // --- the page ------------------------------------------------------------------------------------------
     private inner class Page(var background: Boolean) : Out {
         var ready = false
         var stopping = false
-        var finished: CompletableDeferred<Boolean>? = null
-        private val view = WebView(app)
-        private var proxy: JavaScriptReplyProxy? = null
+        var finished: CompletableDeferred<Ran?>? = null // null: the page died
         private var closed = false
         private val order = Executors.newSingleThreadExecutor { Thread(it, "bridge") }
         private val lines = Lines(this, app.threads, numbers::incrementAndGet, { SSLContext.getDefault().socketFactory }, app.http.hostnameVerifier, { app.online })
@@ -120,35 +145,52 @@ class Engine(private val app: App) {
             this, PhoneJobs(app), app.threads, app.dbThread, app.keyThread, app.database, app.secrets, app.store, app.web, Dns(), lines, transfers, { background },
             ready = { app.main.post { ready = true; if (!stopping) while (early.isNotEmpty()) early.removeFirst().let { (name, data) -> text(event(name, data)) } } },
             ui = { text, number -> app.main.post { if (number == faceNumber && faceLink != null) face?.post(text) } },
-            done = { app.main.post { finished?.complete(true) } },
+            done = { app.main.post { finished?.complete(Ran.WHOLE) } },
         )
 
-        override fun text(text: String) { app.main.post { if (!closed) proxy?.postMessage(text) } }
-        @SuppressLint("RequiresFeature") // Pages.problem asked for it
-        override fun bytes(number: Int, kind: Int, data: ByteArray, length: Int) { val f = frame(number, kind, data, length); app.main.post { if (!closed) proxy?.postMessage(f) } }
+        private val view = sheet(Ears(
+            text = { t -> if (!closed) order.execute { try { bridge.text(t) } catch (e: Exception) { app.log("error", "bridge: ${e.javaClass.simpleName}") } } },
+            bytes = { b -> if (!closed) order.execute { bridge.frame(b) } },
+            gone = { crashed -> gone(this, crashed) },
+        ))
+        fun start() = view.load()
 
-        @SuppressLint("RequiresFeature")
-        fun load() {
-            Pages.closeNetwork(app)
-            Pages.set(view, Pages.ENGINE, "engine", "engine") { onGone = { _, crashed -> gone(this@Page, crashed) } }
-            // Not on the screen, but not to be put to sleep or thrown away first either.
-            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-            view.webChromeClient = object : WebChromeClient() {
-                override fun onConsoleMessage(m: ConsoleMessage): Boolean { if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR || BuildConfig.DEBUG) app.log(if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) "error" else "debug", "engine page: ${m.message().take(500)} (${m.lineNumber()})"); return true }
-            }
-            WebViewCompat.addWebMessageListener(view, "AerogramHost", setOf(Pages.ENGINE)) { _, message, origin: Uri, mainFrame, reply ->
-                if (!mainFrame || origin.toString() != Pages.ENGINE || closed) return@addWebMessageListener
-                proxy = reply
-                if (message.type == WebMessageCompat.TYPE_ARRAY_BUFFER) { val b = message.arrayBuffer; order.execute { bridge.frame(b) } }
-                else { val t = message.data ?: return@addWebMessageListener; order.execute { try { bridge.text(t) } catch (e: Exception) { app.log("error", "bridge: ${e.javaClass.simpleName}") } } }
-            }
-            view.loadUrl("${Pages.ENGINE}/engine.html")
-        }
+        override fun text(text: String) { app.main.post { if (!closed) view.post(text) } }
+        override fun bytes(number: Int, kind: Int, data: ByteArray, length: Int) { val f = frame(number, kind, data, length); app.main.post { if (!closed) view.post(f) } }
+
         fun close() {
             if (closed) return
-            closed = true; proxy = null
-            lines.closeAll(); transfers.closeAll(); order.shutdown()
-            view.stopLoading(); view.destroy()
+            closed = true
+            lines.closeAll(); transfers.closeAll(); order.shutdown(); view.close()
         }
     }
+}
+
+/** The hidden WebView itself. It never sees a window, so it is neither put to sleep nor slowed down. */
+@SuppressLint("RequiresFeature") // Pages.problem asked for it
+private class WebSheet(private val app: App, private val ears: Ears) : Sheet {
+    private val view = WebView(app)
+    private var page: JavaScriptReplyProxy? = null
+
+    override fun load() {
+        Pages.closeNetwork(app)
+        Pages.set(view, Pages.ENGINE, "engine", "engine") { onGone = { _, crashed -> ears.gone(crashed) } }
+        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) // not on the screen, but not to be thrown away first either
+        view.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+                val error = m.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                if (error || BuildConfig.DEBUG) app.log(if (error) "error" else "debug", "engine page: ${m.message().take(500)} (${m.lineNumber()})")
+                return true
+            }
+        }
+        WebViewCompat.addWebMessageListener(view, "AerogramHost", setOf(Pages.ENGINE)) { _, message, origin, mainFrame, reply ->
+            if (!mainFrame || origin.toString() != Pages.ENGINE) return@addWebMessageListener
+            page = reply
+            if (message.type == WebMessageCompat.TYPE_ARRAY_BUFFER) ears.bytes(message.arrayBuffer) else message.data?.let(ears.text)
+        }
+        view.loadUrl("${Pages.ENGINE}/engine.html")
+    }
+    override fun post(text: String) { page?.postMessage(text) }
+    override fun post(bytes: ByteArray) { page?.postMessage(bytes) }
+    override fun close() { page = null; view.stopLoading(); view.destroy() }
 }

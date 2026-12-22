@@ -253,7 +253,9 @@ export function createFolders(ctx, { book, change }) {
       if (!NAMES[ui]) return null;
       const path = `${client.context.prefix}${NAMES[ui]}`;
       try { await sure(client, () => client.mailboxCreate(path)); } catch (e) { if (!(e instanceof Refused) || e.code !== 'ALREADYEXISTS') throw e; }
-      return book.add(id, { path, ui, role: ui, name: NAMES[ui], extra: { delimiter: client.context.delimiter, added: Date.now() } });
+      const made = await book.add(id, { path, ui, role: ui, name: NAMES[ui], extra: { delimiter: client.context.delimiter, added: Date.now() } });
+      if (made.ui !== ui) { await rename(made, ui); await update(made, { role: ui, name: NAMES[ui], parent: null, extra: { noselect: undefined } }); } // it was only a container so far
+      return made;
     },
     /**
      * The interface changed accounts.folders. A folder that is missing now was deleted by the person, unless it is so new

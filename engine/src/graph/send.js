@@ -32,7 +32,7 @@ export function createSend(ctx, { graph, pull }) {
   return async function send(account, { raw, envelope } = {}) {
     const g = graph(account.id), bytes = toBytes(raw), heads = headersOf(bytes), msgid = bare(heads.get('message-id')?.[0]);
     const lines = ['to', 'cc'].flatMap((k) => heads.get(k) || []), people = lines.flatMap(peopleIn).filter((p) => p.email).map((p) => lower(p.email)), named = new Set([...people, ...lines.flatMap((x) => lower(x).split(/[\s<>,;]+/))]); // the second way also knows unusual addresses
-    const all = [...new Map((envelope?.to || []).map((x) => { const email = String(x?.email ?? x?.address ?? x).trim(); return [lower(email), email]; })).values()].filter(Boolean), meant = new Set(all.map(lower));
+    const emails = (envelope?.to || []).map((x) => String(x?.email ?? x?.address ?? x).trim()).filter(Boolean), all = [...new Map(emails.map((x) => [lower(x), x])).values()], meant = new Set(all.map(lower));
     const bcc = all.filter((x) => !named.has(lower(x))).map((email) => ({ name: '', email }));
     const started = Date.now();
     let gid = null;
@@ -53,7 +53,12 @@ export function createSend(ctx, { graph, pull }) {
         }
       }
       // From here on there is a draft at the server that is ours. It is noted first, so that it goes away whatever happens.
-      const keep = async (m) => { if (!m?.id) throw new MailError('server', 'Microsoft sent an answer the app could not read. It will be tried again.'); gid = m.id; pull.passing.add(gid); const [sql, values] = discardSql(account.id, gid); await db.run([sql, [values[0], JSON.stringify({ ...JSON.parse(values[1]), after: Date.now() + PATIENCE })]]); };
+      const keep = async (m) => {
+        if (!m?.id) throw new MailError('server', 'Microsoft sent an answer the app could not read. It will be tried again.');
+        gid = m.id;
+        pull.passing.add(gid);
+        await db.run(discardSql(account.id, gid, null, Date.now() + PATIENCE));
+      };
       if (bytes.length <= MIME_MAX) {
         await keep(await createDraft(g, bytes, { urgent: true }));
         const now = await g.patch(messageUrl(gid), { bccRecipients: bcc.map((p) => ({ emailAddress: { address: p.email } })) }, { urgent: true });

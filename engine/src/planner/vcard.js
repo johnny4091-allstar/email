@@ -100,7 +100,8 @@ function setRows(card, name, kind, base, want) {
 }
 
 /** Write changed fields into a card. `base` is the contact as it was read from it. */
-export function editCard(original, set, base = {}, now = Date.now()) {
+export function editCard(original, wanted, base = {}, now = Date.now()) {
+  const set = Object.fromEntries(Object.entries(wanted).filter(([k, v]) => !(k in base) || JSON.stringify(v) !== JSON.stringify(base[k]))); // what did not change stays as it is written
   const card = copy(original), v4 = isV4(card), one = (name, value, params) => put(card, name, ...(value ? [prop(name, value, params)] : []));
   if ('name' in set) {
     const { given, family } = splitName(set.name || ''), old = splitValue(first(card, 'N')?.value || '');

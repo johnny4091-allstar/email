@@ -13,9 +13,9 @@
 import { MailError } from '../util.js';
 import { FIRST, LOCAL } from '../store.js';
 import { usesGraph } from '../route.js';
-import { forgetGraph, graphFor } from './client.js';
+import { forgetGraph, graphFor, temporary } from './client.js';
 import { createFolders } from './folders.js';
-import { createPull, uploading } from './pull.js';
+import { createPull } from './pull.js';
 import { createUpload } from './upload.js';
 import { createPush } from './push.js';
 import { createSend } from './send.js';
@@ -90,7 +90,7 @@ export function createGraph(ctx) {
   /** One folder that Exchange does not want to show must not keep all others from being read. */
   async function careful(row, closed, job) {
     try { return await job(); } catch (e) {
-      if (!(e instanceof MailError) || e.retry || ['signin', 'cancelled'].includes(e.code)) throw e;
+      if (temporary(e)) throw e;
       ctx.log('warn', `graph: a folder could not be read (${row.role || 'own'}, ${e.detail?.status || e.code} ${e.detail?.code || ''})`);
       closed.add(row);
       return true;
@@ -253,7 +253,7 @@ export function createGraph(ctx) {
       live.delete(id); mine.delete(id); healed.delete(id);
       for (const k of [...cursors.keys()]) if (k.startsWith(`${id}/`)) cursors.delete(k);
       folders.forget(id); push.forget(id); forgetGraph(ctx, id);
-      const notes = (await db.all(`SELECT k, v FROM meta WHERE k LIKE '${uploading('%')}' OR k LIKE 'graph:drop:%'`)).filter((r) => JSON.parse(r.v).account === id);
+      const notes = (await db.all("SELECT k, v FROM meta WHERE k LIKE 'graph:%'")).filter((r) => JSON.parse(r.v).account === id);
       if (notes.length) await db.run(...notes.map((r) => ['DELETE FROM meta WHERE k = ?', [r.k]]));
     },
   };

@@ -3,8 +3,8 @@
 import { MailError, lower, sleep } from '../util.js';
 import { toText, decode } from '../mime/html.js';
 import { toBase64, fromUtf8, utf8 } from '../mime/bytes.js';
-import { parse, prop, block, escape, every, first } from './lines.js';
-import { readSeries, editIcs, eventsOf, meetingLink } from './ical.js';
+import { parse, prop, block, escape, every, first, param, text as text1 } from './lines.js';
+import { readSeries, editIcs, eventsOf, meetingLink, parseIcs } from './ical.js';
 import { zoneOf, zoneName, deviceZone, localDate, UTC } from './zones.js';
 import { timeStamp, ruleFor } from './rules.js';
 import { ridOf } from './model.js';
@@ -65,6 +65,7 @@ export function createGoogle(ctx) {
     if (e.recurringEventId) add(timeProp('RECURRENCE-ID', e.originalStartTime, tz, zoneFor(master?.start, tz)));
     c.props.push(...parse((e.recurrence || []).map((l) => String(l).replace(/[\r\n]+/g, '')).join('\r\n')).props);
     const text = (name, v) => { if (v) add(prop(name, escape(v))); };
+    if (e.sequence) add(prop('SEQUENCE', e.sequence));
     text('SUMMARY', e.summary || (e.visibility === 'private' || !('summary' in e) ? 'Busy' : '')); text('LOCATION', e.location); text('DESCRIPTION', notesOf(e.description));
     const link = linkOf(e);
     if (link) add(prop('X-GOOGLE-CONFERENCE', link)); else if (!meetingLink(e.location, e.description)) add(prop('X-ONLINE', 'FALSE'));
@@ -124,7 +125,7 @@ export function createGoogle(ctx) {
   }
   async function changes(account, home, state, { known, take, load, window }) {
     if (state?.token) {
-      const list = [], token = await pages(account, home, { syncToken: state.token, showDeleted: true }, async (part) => { list.push(...part); });
+      const list = [], token = await pages(account, home, { syncToken: state.token }, async (part) => { list.push(...part); });
       if (token) {
         for (let i = 0; i < list.length; i += 200) {
           const { items, gone, again } = await gather(home, list.slice(i, i + 200), load);
@@ -196,7 +197,7 @@ export function createGoogle(ctx) {
   const recurrenceOf = (c) => ['RRULE', 'EXRULE', 'RDATE', 'EXDATE'].flatMap((n) => every(c, n)).map((p) => p.raw || `${p.name}${p.params.map(([k, v]) => `;${k}=${v.join(',')}`).join('')}:${p.value}`);
   const STALE = [412], GONE = [404, 410];
   async function patch(account, home, id, etag, body, wish) {
-    const r = await ask(account, 'calendar', 'PATCH', ofEvent(home, id) + query({ sendUpdates: send(wish), conferenceDataVersion: withLink(body), supportsAttachments: true }), { json: body, headers: etag ? { 'If-Match': etag } : {}, expect: [...STALE, ...GONE] });
+    const r = await ask(account, 'calendar', 'PATCH', ofEvent(home, id) + query({ sendUpdates: send(wish), conferenceDataVersion: withLink(body), supportsAttachments: true }), { json: body, headers: etag ? { 'If-Match': etag } : {}, expect: [...STALE, ...GONE], sure: !!etag || !wish }); // without a version a repeated request could write to the guests twice
     if (r.status === 412) throw new Stale();
     if (GONE.includes(r.status)) throw new Stale(null);
     return r.data;
@@ -209,12 +210,14 @@ export function createGoogle(ctx) {
     const l = (await ask(account, 'calendar', 'GET', ofEvent(home, raw.master.id, '/instances') + query({ originalStart: when, showDeleted: true, maxResults: 5 }))).data;
     return (l.items || []).find((d) => ridWall(raw, d) === rid) || null;
   }
-  const foreign = (e) => !!e && e.organizer && !e.organizer.self && !e.guestsCanModify && (e.attendees || []).length > 0;
+  /** A copy we made of an invitation to another address: Google does not follow it, and does not speak for us. */
+  const COPY = 'appCopy', isCopy = (e) => e?.extendedProperties?.private?.[COPY] === '1';
+  const foreign = (e) => !!e && e.organizer && !e.organizer.self && !e.guestsCanModify && (e.attendees || []).length > 0 && !isCopy(e);
   /** What a guest may change in somebody else's meeting. */
   const allowed = (set) => Object.fromEntries(Object.entries(set).filter(([k]) => ['response', 'reminder'].includes(k)));
 
-  async function update(account, home, item, edits, { who, wish }) {
-    const raw = JSON.parse(item.raw), uid = uidOf(raw);
+  async function update(account, home, item, edits, { who, wish: asked }) {
+    const raw = JSON.parse(item.raw), uid = uidOf(raw), wish = isCopy(raw.master) ? undefined : asked;
     let note;
     const only = (e, set) => { if (!foreign(e)) return set; const own = allowed(set); if (Object.keys(set).some((k) => !(k in own) && k !== 'guests')) note = 'Only the organiser can change this meeting. Your answer and your reminder were saved.'; return own; };
     for (const edit of [...edits].sort((a, b) => a.sub.length - b.sub.length)) {
@@ -237,7 +240,9 @@ export function createGoogle(ctx) {
       const set = only(raw.master, edit.set), body = bodyOf(set, base, raw.master, who, zoneHere(raw.master));
       if (['start', 'repeat', 'skip'].some((k) => k in set)) { // the rule and the days left out follow the start
         const cal = toIcs({ ...raw, days: {} }, who), before = recurrenceOf(eventsOf(cal)[0]), hidden = Object.values(raw.days).filter((d) => d.status === 'cancelled').map((d) => ridWall(raw, d));
-        const next = editIcs(cal, uid, [{ sub: '', set, base }], who), top = next && eventsOf(next).find((c) => !first(c, 'RECURRENCE-ID')), after = top ? recurrenceOf(top) : [];
+        // Days that Google keeps as events of their own are not left out by the rule as well, or Google would drop them.
+        const own = new Set(Object.values(raw.days).map((d) => dayHere(raw, d))), rest = (o) => (o.skip ? { ...o, skip: o.skip.filter((x) => !own.has(x)) } : o);
+        const next = editIcs(cal, uid, [{ sub: '', set: rest(set), base: rest(base) }], who), top = next && eventsOf(next).find((c) => !first(c, 'RECURRENCE-ID')), after = top ? recurrenceOf(top) : [];
         if (JSON.stringify(before) !== JSON.stringify(after)) { body.recurrence = after; if (after.length && !('start' in set) && !raw.master.start.date && !raw.master.start.timeZone) { const t = Date.parse(raw.master.start.dateTime), e = Date.parse(raw.master.end.dateTime); body.start = whenOf(t, false, zoneHere()); body.end = whenOf(e, false, zoneHere()); } }
         if ('skip' in set) for (const d of Object.values(raw.days)) if (d.status === 'cancelled' && hidden.includes(ridWall(raw, d)) && (base.skip || []).includes(dayHere(raw, d)) && !(set.skip || []).includes(dayHere(raw, d))) raw.days[d.id] = await patch(account, home, d.id, null, { status: 'confirmed' }, wish);
       }
@@ -249,7 +254,7 @@ export function createGoogle(ctx) {
   }
   const dayHere = (raw, d) => { const t = d.originalStartTime; return t?.date || localDate(Date.parse(t?.dateTime)); };
 
-  async function create(account, home, key, json, { who, wish, template }) {
+  async function create(account, home, key, json, { who, wish, template, invitation }) {
     const old = template ? JSON.parse(template) : null, uid = json.uid, away = json.organizer?.email && !who.all.has(lower(json.organizer.email)), zone = zoneHere(old?.master);
     if (old?.master?.id === key) { // Undo after it was deleted: Google still has it
       const now = await ask(account, 'calendar', 'GET', ofEvent(home, key), { expect: GONE });
@@ -274,7 +279,13 @@ export function createGoogle(ctx) {
     }
     if (json.allDay) body.transparency = 'transparent';
     if (away) {
-      const r = (await ask(account, 'calendar', 'POST', `${ofEvent(home, 'import')}${query({ conferenceDataVersion: withLink(body) })}`, { json: { ...body, iCalUID: uid, organizer: { email: json.organizer.email, ...(json.organizer.name && { displayName: json.organizer.name }) } }, sure: false })).data;
+      const cal = invitation && parseIcs(invitation), top = cal && eventsOf(cal).find((c) => c && !first(c, 'RECURRENCE-ID') && text1(c, 'UID') === uid), rules = top ? recurrenceOf(top) : [];
+      if (rules.length) { // the organiser's own rule and time zone
+        const tz = zoneName(param(first(top, 'DTSTART'), 'TZID')), id = zoneOf(tz) ? tz : null;
+        if (id && !json.allDay) { body.start.timeZone = id; body.end.timeZone = id; }
+        body.recurrence = rules.map((l) => l.replace(/TZID=[^:;]+/, () => `TZID=${id || 'Etc/UTC'}`));
+      }
+      const r = (await ask(account, 'calendar', 'POST', `${ofEvent(home, 'import')}${query({ conferenceDataVersion: withLink(body) })}`, { json: { ...body, iCalUID: uid, extendedProperties: { private: { [COPY]: '1' } }, organizer: { email: json.organizer.email, ...(json.organizer.name && { displayName: json.organizer.name }) } }, sure: false })).data;
       return { ...pack({ master: r, days: {}, defaults: home.defaults }), told: false };
     }
     const r = await ask(account, 'calendar', 'POST', ofEvent(home) + query({ sendUpdates: send(wish), conferenceDataVersion: withLink(body) }), { json: { ...body, id: key }, expect: [409] });
@@ -293,7 +304,7 @@ export function createGoogle(ctx) {
   }
 
   const events = {
-    kind: 'google', tells: true,
+    kind: 'google', tells: true, keeps: true,
     discover: async () => ({ addresses: [], at: Date.now() }),
     async homes(account) {
       const out = [];
@@ -306,6 +317,8 @@ export function createGoogle(ctx) {
       return out;
     },
     changes, fetch, read, create, update,
+    copied: (raw) => isCopy(JSON.parse(raw).master),
+    toIcs: (raw, who) => { const r = JSON.parse(raw), cal = toIcs(r, who), top = r.master && eventsOf(cal)[0]; if (top) for (const d of Object.values(r.days)) if (d.status === 'cancelled') { const p = timeProp('EXDATE', d.originalStartTime, null, zoneFor(r.master.start)); if (p) top.props.push(p); } return cal; },
     reads: (raw) => typeof raw === 'string' && raw.startsWith('{') && /"master":/.test(raw.slice(0, 20)),
     /** The id is worked out from the entry here, so a second attempt meets the first one instead of making another. */
     newKey: async (home, json, id, raw) => (raw && JSON.parse(raw).master?.id) || (await hash(`${id}\n${home.key}`)).slice(0, 40),
@@ -321,7 +334,9 @@ export function createGoogle(ctx) {
     async move(account, home, item, target) {
       const r = await ask(account, 'calendar', 'POST', ofEvent(home, item.key, '/move') + query({ destination: target.key, sendUpdates: 'none' }), { expect: [400, 403, ...GONE], sure: false });
       if (GONE.includes(r.status)) throw new Stale(null);
-      return r.status === 200 ? fetch(account, target, item.key) : null;
+      const there = await fetch(account, target, item.key); // also when it was refused: another device may have moved it already
+      if (!there && !(await fetch(account, home, item.key))) throw new Stale(null);
+      return there;
     },
   };
 

@@ -71,7 +71,7 @@ export function createReader(ctx, { book, pull, push, lineOf, refresh }) {
             const row = await book.byId(place.account, place.folder);
             if (!row || !(await push.enter(client, row, null))) return null;
             const found = await act(client, place.uid);
-            if (!found) await pull.drop(row, [place.uid]);
+            if (!found && !(await pull.absent(client, row, place.uid))) throw new MailError('server', 'The mail server did not hand out this message. Please try again.');
             return found;
           }, { level: 2, again: true });
           if (result) return result;

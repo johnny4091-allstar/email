@@ -146,9 +146,11 @@ it('folders: made, nested, renamed and deleted here and there', async ({ own }) 
   assert.equal((await x.all(old.id)).length, 8);
   // Renamed there: the messages keep their ids.
   const before = (await x.all(old.id)).map((m) => m.id).sort();
-  await c.mailboxRename('Größe & Maß-2/Older', 'Elsewhere'); await c.mailboxCreate('Fresh');
-  // Dovecot notices folders made by another session in the same second only a moment later.
-  await until(async () => { await x.pass(); return (await list()).some((f) => f.name === 'Fresh'); }, 'the folder made elsewhere');
+  await c.mailboxRename('Größe & Maß-2/Older', 'Elsewhere');
+  await sleep(1100); // Dovecot overlooks a second change within one second in sessions that are already open
+  await c.mailboxCreate('Fresh');
+  await x.pass();
+  assert.ok((await list()).some((f) => f.name === 'Fresh'));
   await x.idle();
   assert.equal((await list()).find((f) => f.id === old.id).name, 'Elsewhere');
   assert.deepEqual((await x.all(old.id)).map((m) => m.id).sort(), before);
@@ -165,8 +167,10 @@ it('folders: made, nested, renamed and deleted here and there', async ({ own }) 
   await agree(x, c);
   assert.deepEqual((await x.all('trash')).map((m) => m.id).filter((id) => before.includes(id)).length, 8);
   // Deleted there.
+  await sleep(1100);
   await c.mailboxDelete('Fresh');
-  await until(async () => { await x.pass(); return !(await list()).some((f) => f.name === 'Fresh'); }, 'the folder to go');
+  await x.pass();
+  assert.ok(!(await list()).some((f) => f.name === 'Fresh'));
 });
 
 it('a name the server refuses is taken back with a word to the person', async ({ own }) => {

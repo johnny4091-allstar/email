@@ -19,7 +19,9 @@ import { newUid } from './ical.js';
  *   fetch(account, home, key, { mark }) -> item or null            item: { key, etag, raw, was }
  *   read(raw, { who | groups })               events: [series] (model.js); contacts: { uid, json }
  *   newKey(home, json, id, raw), create(…, key, json, …), update(…, item, edits, …), remove(…, item, …), move, placeIn
- * and says about itself: tells (the server writes to guests by itself), local (fields that stay on the device), stays(json).
+ * and says about itself: tells (the server writes to guests by itself), local (fields that stay on the device),
+ * keeps (an object has the same key in every home),
+ * stays(json, days) -> why an event cannot leave its calendar, or null; `days`: it repeats and has changed days.
  */
 
 /** The object is not the version the change was made for. `now` is the newer one, null when it is gone, undefined when not known. */
@@ -33,6 +35,8 @@ const TABLES = [
   'CREATE TABLE IF NOT EXISTS planner_items (c TEXT NOT NULL, home TEXT NOT NULL, key TEXT NOT NULL, doc TEXT NOT NULL, uid TEXT, etag TEXT, raw TEXT, sent TEXT, state INTEGER NOT NULL DEFAULT 1, at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (c, home, key))',
   'CREATE INDEX IF NOT EXISTS planner_items_doc ON planner_items (doc)',
   'CREATE INDEX IF NOT EXISTS planner_items_uid ON planner_items (uid)',
+  'CREATE INDEX IF NOT EXISTS planner_items_open ON planner_items (c, key) WHERE state > 1',
+  'CREATE INDEX IF NOT EXISTS planner_docs_pos ON docs (c, pos)', // the last place is asked for with every batch
   // What the guests or the organiser still have to be told: kind 'request' | 'cancel' | 'reply'
   'CREATE TABLE IF NOT EXISTS planner_wishes (doc TEXT PRIMARY KEY, kind TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS planner_reminded (id TEXT PRIMARY KEY, at INTEGER NOT NULL)',
@@ -68,8 +72,8 @@ export function createLedger(ctx, hooks = {}) {
   const item = (c, home, key) => db.get('SELECT * FROM planner_items WHERE c = ? AND home = ? AND key = ?', [c, home, key]);
   const groupsKnown = async (home) => new Map((await db.all("SELECT key, raw FROM planner_items WHERE c = 'groups' AND home = ? AND state = 1", [home])).map((r) => [r.key, r.raw]));
   const known = async (c, home) => new Map((await db.all('SELECT key, etag FROM planner_items WHERE c = ? AND home = ? AND state = 1', [c, home])).map((r) => [r.key, r.etag]));
-  /** The entry that may have been moved to this place, when the answer to the move got lost. */
-  const moving = async (home, key) => (await db.all(`SELECT id, remote FROM docs WHERE c = 'events' AND dirty = 1 AND remote LIKE '%"moving"%'`)).some((r) => { const m = JSON.parse(r.remote).moving; return m?.home === home && m.key === key; });
+  /** Places an entry may have been moved to, when the answer to the move got lost. */
+  const movers = async () => new Set((await db.all(`SELECT remote FROM docs WHERE dirty = 1 AND c = 'events' AND remote LIKE '%"moving"%'`)).map((r) => JSON.parse(r.remote).moving).filter(Boolean).map((m) => `${m.home} ${m.key}`));
   const dirtyRows = async (c) => (await db.all('SELECT * FROM docs WHERE dirty = 1 AND c = ?', [c])).map(rowOf);
 
   // --- groups of an address book ------------------------------------------------------------------------
@@ -109,6 +113,14 @@ export function createLedger(ctx, hooks = {}) {
     const env = await groupsOf(at);
     await lock('commit', () => mix(at, items, gone, { sent, born, trust, removed, trim, env, envWas: env }));
   }
+  /** Creations whose answer got lost, on a server that gives its own names: find them before the list brings them as strangers. */
+  async function reclaim(at) {
+    if (!at.adapter.names) return;
+    for (const r of await db.all('SELECT key, doc FROM planner_items WHERE c = ? AND home = ? AND state = 2 AND at > 0', [at.c, at.home.id])) {
+      const now = await at.adapter.fetch(at.account, at.home, r.key, { mark: r.doc });
+      if (now) await absorb(at, { items: [now] }, { born: r.doc });
+    }
+  }
   async function absorbGroups(at, cards, gone) {
     const before = await groupsOf(at);
     await db.run(...cards.map((x) => ['INSERT OR REPLACE INTO planner_items (c, home, key, doc, etag, raw, state, at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)', ['groups', at.home.id, x.key, '', x.etag, x.raw, Date.now()]]), ...gone.map((k) => ["DELETE FROM planner_items WHERE c = 'groups' AND home = ? AND key = ?", [at.home.id, k]]));
@@ -129,7 +141,7 @@ export function createLedger(ctx, hooks = {}) {
   async function mix(at, items, gone, { sent, born, trust, removed, trim, env, envWas }) {
     const { c, account, home } = at, sql = [], ops = [], says = [], window = windowAround(), keys = [...items.map((x) => x.key), ...gone], rows = new Map();
     for (const part of chunks(keys)) for (const r of await db.all(`SELECT * FROM planner_items WHERE c = ? AND home = ? AND key IN (${marks(part.length)})`, [c, home.id, ...part])) rows.set(r.key, r);
-    let pos = Number((await db.get('SELECT MAX(pos) AS n FROM docs WHERE c = ?', [c]))?.n) || 0, waiting = null;
+    let pos = Number((await db.get('SELECT MAX(pos) AS n FROM docs WHERE c = ?', [c]))?.n) || 0, waiting = null, moving = null;
     const own = c === 'events' ? { calendar: home.id } : { account: account.id };
     const put = (id, json, remote, dirty) => sql.push(['INSERT INTO docs (c, id, pos, json, remote, dirty, deleted) VALUES (?, ?, ?, ?, ?, ?, 0) ON CONFLICT (c, id) DO UPDATE SET json = excluded.json, remote = excluded.remote, dirty = excluded.dirty, deleted = 0', [c, id, ++pos, JSON.stringify(json), remote && JSON.stringify(remote), dirty ? 1 : 0]]);
     const forget = (id) => sql.push(['DELETE FROM docs WHERE c = ? AND id = ?', [c, id]]);
@@ -157,15 +169,21 @@ export function createLedger(ctx, hooks = {}) {
       const { uid, entries, broken } = read(at, x.raw, env, window);
       if (broken) return; // left as it is; it is read again when it changes
       let row = rows.get(x.key) || null;
-      if (!row && born) row = await db.get('SELECT * FROM planner_items WHERE c = ? AND home = ? AND doc = ? AND state = 2', [c, home.id, born]);
+      if (!row && born) row = await db.get('SELECT * FROM planner_items WHERE +c = ? AND +home = ? AND doc = ? AND state = 2', [c, home.id, born]);
       for (const k of x.was || []) row ||= (await item(c, home.id, k)) || null; // the server gave it another name
       let how = trust;
       if (!row) { // made here, and the answer to it got lost? Or answered here before it was fetched?
         const mark = at.adapter.markOf?.(x.raw);
-        if (mark) row = await db.get('SELECT * FROM planner_items WHERE c = ? AND home = ? AND doc = ? AND state = 2', [c, home.id, mark]);
+        if (mark) row = await db.get('SELECT * FROM planner_items WHERE +c = ? AND +home = ? AND doc = ? AND state = 2', [c, home.id, mark]);
         if (row) how = 'mine';
-        else if (c === 'events' && (await moving(home.id, x.key))) return;
-        else if (uid && c === 'events') {
+        // Where an event keeps its name in every calendar, another device may have moved ours before we knew that it was there,
+        // or while it was changed here. Its old calendar may have said already that it is gone (state 3).
+        for (const r of !row && at.adapter.keeps ? await db.all('SELECT * FROM planner_items WHERE c = ? AND key = ? AND home <> ? AND state > 1', [c, x.key, home.id]) : []) {
+          const d = at.homes?.has(r.home) && (r.state === 2 || (await docRow(c, r.doc)));
+          if (d && (d === true || (!d.deleted && !d.remote))) { row = { ...r, state: r.raw ? 1 : 2 }; how = r.raw ? trust : 'mine'; }
+        }
+        if (!row && c === 'events' && (moving ??= await movers()).has(`${home.id} ${x.key}`)) return;
+        if (!row && uid && c === 'events') {
           waiting ??= (await dirtyRows(c)).filter((d) => !d.deleted && d.json.uid && !d.id.includes('@'));
           const d = waiting.find((w) => w.json.uid === uid && at.homes?.has(w.remote ? w.remote.home : w.json.calendar));
           const made = d?.remote && (await item(c, d.remote.home, d.remote.key)); // another device may have moved it already
@@ -199,7 +217,7 @@ export function createLedger(ctx, hooks = {}) {
           if (dirty === !!d.dirty && !d.deleted && same(next, d.json) && same(remote, d.remote)) return;
           put(d.id, next, remote, dirty); if (!d.deleted) tell(d.json, next); else ops.push({ kind: 'add', c, item: next });
         };
-        const fresh = () => { const x2 = { ...d.json, ...Object.fromEntries(EXTRA[c].map((k) => [k, null])), ...full }; for (const k of kept) x2[k] = d.json[k]; return x2; };
+        const fresh = (stay = kept) => { const x2 = { ...d.json, ...Object.fromEntries(EXTRA[c].map((k) => [k, null])), ...full }; for (const k of stay) x2[k] = d.json[k]; return x2; };
         if (d.deleted && d.json.after && theirs) { // it moved to another calendar here: what others changed meanwhile goes to its new place
           const copy = await docRow(c, d.json.after), from = start(d, sub, theirs);
           if (copy && !copy.deleted && from && changed(c, from, theirs).length) {
@@ -213,7 +231,7 @@ export function createLedger(ctx, hooks = {}) {
         } else if (!d.dirty) { if (theirs) settle(fresh(), false); else { forget(d.id); ops.push({ kind: 'remove', c, id: d.id }); } } else if (!theirs) {
           forget(d.id); ops.push({ kind: 'remove', c, id: d.id });
           if (was !== d.text) rescue(d.json, `${nameOf(c, d.json)} changed on another device while you edited it. Your version was kept beside it.`);
-        } else if (was !== undefined && was === d.text) settle(fresh(), false, { ...place(sub, d.remote), ...(x.kept?.length ? { kept: x.kept } : { kept: undefined }) });
+        } else if (was !== undefined && was === d.text) settle(fresh(x.kept || []), false, { ...place(sub, d.remote), ...(x.kept?.length ? { kept: x.kept } : { kept: undefined }) });
         else if (how === 'answer') { const json = { ...fresh(), response: d.json.response ?? theirs.response }; settle(json, changed(c, theirs, json).length > 0); } else {
           const from = was ? JSON.parse(was) : how === 'mine' && !ours[d.id] ? theirs : { calendar: ours[d.id]?.calendar ?? row.home, ...start(d, sub, theirs) };
           const { json, clash } = merge(c, tidy(c, from), tidy(c, d.json), { ...Object.fromEntries(EXTRA[c].map((k) => [k, null])), ...full });
@@ -523,7 +541,7 @@ export function createLedger(ctx, hooks = {}) {
     try {
       const again = row.at > 0; // it was tried before and nobody knows how that ended
       await db.run(['UPDATE planner_items SET at = ?, sent = COALESCE(sent, ?) WHERE c = ? AND home = ? AND key = ?', [Date.now(), JSON.stringify({ [d.id]: tidy(c, d.json) }), c, home.id, row.key]]);
-      made = await adapter.create(account, home, row.key, json, { who, groups: env, template: row.raw, wish: await wishOf(d.id), mark: d.id, again, tried: row.at });
+      made = await adapter.create(account, home, row.key, json, { who, groups: env, template: row.raw, invitation: c === 'events' && json.uid ? await invitation(json.uid, account.id) : null, wish: await wishOf(d.id), mark: d.id, again, tried: row.at });
     } catch (e) {
       if (e?.wait) { await db.run(['UPDATE planner_items SET at = ? WHERE c = ? AND home = ? AND key = ?', [row.at, c, home.id, row.key]]); return Date.now() + e.wait; } // not tried this time
       if (!(e instanceof Exists)) throw e;
@@ -535,7 +553,7 @@ export function createLedger(ctx, hooks = {}) {
     await absorb(at, { items: [made] }, { sent, born: d.id, trust });
     if (trust) { // the object belongs to another entry here: let go of the place, and the two are joined next round
       const there = await item(c, home.id, made.key);
-      if (there && there.doc !== d.id) await db.run(['DELETE FROM planner_items WHERE c = ? AND home = ? AND doc = ? AND state = 2', [c, home.id, d.id]], ['UPDATE docs SET remote = NULL WHERE c = ? AND id = ?', [c, d.id]]);
+      if (there && there.doc !== d.id) await db.run(['DELETE FROM planner_items WHERE +c = ? AND +home = ? AND doc = ? AND state = 2', [c, home.id, d.id]], ['UPDATE docs SET remote = NULL WHERE c = ? AND id = ?', [c, d.id]]);
     }
     if (!trust) await hooks.told?.(d.id, { row: await item(c, home.id, made.key), at, told: made.told, created: true });
   }
@@ -544,7 +562,7 @@ export function createLedger(ctx, hooks = {}) {
     const { c, account, homes, adapter } = at, target = homes.get(top.json.calendar), say1 = (t) => revert(at, [top], t).then(() => true);
     if (target?.readOnly) return say1(`The calendar “${target.name}” can only be read.`);
     if (!target && at.all.get(top.json.calendar) && !at.all.has(top.json.calendar)) return say1('That calendar is no longer there.');
-    const stays = adapter.stays?.(top.json);
+    const stays = adapter.stays?.(top.json, !!target && (await docsOf(c, row.doc)).some((x) => x.id !== row.doc && !x.deleted));
     if (stays) return say1(stays);
     const place = target && adapter.placeIn?.(at.home, row, target);
     if (place) {
@@ -580,8 +598,14 @@ export function createLedger(ctx, hooks = {}) {
   async function arrive(at, d, moved, target) {
     const { c } = at, row = await item(c, d.remote.home, d.remote.key);
     await lock('commit', async () => {
+      // An older entry may still stand for that place, when its going away was not seen yet. It is the same event, so it goes;
+      // when it was changed here it is let go, and prepare() joins the two.
+      const old = await item(c, target.id, moved.key), twins = old && old.doc !== row.doc ? await docsOf(c, old.doc) : [], ops = [];
+      for (const t of twins) if (!t.dirty) ops.push({ kind: 'remove', c, id: t.id });
+      if (twins.length) await db.run(...twins.map((t) => (t.dirty && !t.deleted ? ['UPDATE docs SET remote = NULL WHERE c = ? AND id = ?', [c, t.id]] : ['DELETE FROM docs WHERE c = ? AND id = ?', [c, t.id]])));
       const swap = (await docsOf(c, row.doc)).filter((x) => x.remote).map((x) => ['UPDATE docs SET remote = ? WHERE c = ? AND id = ?', [JSON.stringify({ ...x.remote, home: target.id, key: moved.key, moving: undefined }), c, x.id]]);
       await db.run(['DELETE FROM planner_items WHERE c = ? AND home = ? AND key IN (?, ?)', [c, row.home, row.key, row.key]], ['INSERT OR REPLACE INTO planner_items (c, home, key, doc, uid, etag, raw, state, at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)', [c, target.id, moved.key, row.doc, row.uid, moved.etag, row.raw, Date.now()]], ...swap);
+      if (ops.length) { emit('patch', { ops }); hooks.changed?.(ops); }
     });
     await absorb({ ...at, home: target }, { items: [moved] });
   }
@@ -616,6 +640,6 @@ export function createLedger(ctx, hooks = {}) {
       if (alone.length) await letGo(alone);
     });
   }
-  return { /** All calendars of an account were looked at; the look began at this time. */ seen: (account, time) => pulled.set(account, time), open, absorb, again, push, drop, waiting, invitation, known, groupsKnown, item, docRow, docsOf, read, groupsOf, wishOf, since, tries, deviceCalendar, say };
+  return { /** All calendars of an account were looked at; the look began at this time. */ seen: (account, time) => pulled.set(account, time), open, absorb, reclaim, again, push, drop, waiting, invitation, known, groupsKnown, item, docRow, docsOf, read, groupsOf, wishOf, since, tries, deviceCalendar, say };
 }
 

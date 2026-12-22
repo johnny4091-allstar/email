@@ -24,6 +24,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import org.json.JSONObject
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -31,7 +32,11 @@ import java.util.concurrent.TimeUnit
  * mail, snoozes, reminders). There is no lasting connection and no foreground service, see docs/ANDROID-BUILD.md for why.
  */
 object Background {
-    private const val AT = "alarm"
+    private const val AT = "alarm"; private const val DEAD = "runs-without-page"
+    /** Did the hidden page start in this background run? Counted, because Android does not promise it on every phone. */
+    fun page(app: App, started: Boolean) = app.prefs.edit().putInt(DEAD, if (started) 0 else app.prefs.getInt(DEAD, 0) + 1).apply()
+    /** Three runs in a row without a page: on this phone the engine works only while the app is open. */
+    fun pageless(c: Context) = c.app.prefs.getInt(DEAD, 0) >= 3
     /** The shortest time Android allows between two checks. Doing it again keeps the rhythm that runs. */
     fun plan(app: App) {
         val work = PeriodicWorkRequestBuilder<Check>(15, TimeUnit.MINUTES).setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).setInputData(Data.Builder().putString("reason", "mail").build()).build()
@@ -69,12 +74,12 @@ object Background {
     }
     private fun power(c: Context) = c.getSystemService(PowerManager::class.java)
 
-    /** 'blocked': nothing runs in the background. 'saving': the normal case, Android decides when. 'free': the person lifted the limits. */
+    /** 'blocked': the engine does not run in the background. 'saving': the normal case, Android decides when. 'free': the person lifted the limits. */
     fun freedom(c: Context): String {
         val manager = c.getSystemService(ActivityManager::class.java)
         val bucket = runCatching { c.getSystemService(UsageStatsManager::class.java).appStandbyBucket }.getOrDefault(0)
         return when {
-            manager.isBackgroundRestricted || Build.VERSION.SDK_INT >= 30 && bucket == UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> "blocked"
+            pageless(c) || manager.isBackgroundRestricted || Build.VERSION.SDK_INT >= 30 && bucket == UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> "blocked"
             power(c).isIgnoringBatteryOptimizations(c.packageName) -> "free"
             else -> "saving"
         }
@@ -99,13 +104,16 @@ class Check(context: Context, params: WorkerParameters) : CoroutineWorker(contex
             if (runCatching { app.accounts() }.getOrDefault(emptyList()).isEmpty()) return Result.success()
         }
         val events = if (reason != "notification") emptyList() else listOf("notification" to listOf("message", "account", "action", "text", "key").associateWith { inputData.getString(it) })
-        val whole = app.engine.run(reason, events)
+        val ran = app.engine.run(reason, events)
+        if (ran == Ran.WHOLE) Peek.over(app) else if (ran == Ran.NO_PAGE && reason == "mail") runCatching { Peek(app).look() }.onFailure { if (it is CancellationException) throw it; app.log("warn", "peek: ${it.javaClass.simpleName}") }
         Widget.refresh(app)
-        if (whole || reason == "mail") return Result.success()
+        if (ran == Ran.WHOLE || reason == "mail") return Result.success()
         if (runAttemptCount < 5) return Result.retry()
-        // Never lose words someone typed: hand them back instead.
-        val text = inputData.getString("text")
-        if (!text.isNullOrBlank()) app.notices.show(JSONObject().put("id", "lost-${inputData.getString("key")}").put("title", app.getString(R.string.reply_lost)).put("body", text).put("message", inputData.getString("message")).put("account", inputData.getString("account")))
+        // Say what was not done, and hand back words someone typed. The next start of the app catches up with what was due.
+        val text = inputData.getString("text"); val key = inputData.getString("key")
+        val note = if (key == null) JSONObject().put("id", Peek.LATE).put("title", app.getString(R.string.due_late)).put("body", app.getString(R.string.due_late_text))
+            else JSONObject().put("id", "send-lost-$key").put("title", app.getString(if (text.isNullOrBlank()) R.string.tap_lost else R.string.reply_lost)).put("body", text.orEmpty().ifBlank { app.getString(R.string.tap_lost_text) }).put("message", inputData.getString("message")).put("account", inputData.getString("account"))
+        app.notices.show(note)
         return Result.failure()
     }
     /** Android 10 and 11 run urgent work as a short foreground service, which needs something to show. */

@@ -44,9 +44,9 @@ class Notices(private val app: App) {
         val id = o.optString("id"); if (id.isEmpty()) return
         app.threads.execute {
             val account = o.optString("account"); val message = o.optString("message"); // `send-…`: a letter that could not be sent. It must not look like new mail, nor disappear in its group.
-            val isMail = message.isNotEmpty() && account.isNotEmpty() && !id.startsWith("send-")
+            val isMail = (message.isNotEmpty() || id.startsWith(Peek.ID)) && account.isNotEmpty() && !id.startsWith("send-")
             val name = if (account.isEmpty()) "" else runCatching { app.accounts() }.getOrNull()?.firstOrNull { it.first == account }?.second ?: o.optString("accountName")
-            val channel = if (isMail) MAIL + account else if (account.isNotEmpty()) TROUBLE else REMIND
+            val channel = if (isMail) MAIL + account else if (account.isEmpty() || o.optString("event").isNotEmpty()) REMIND else TROUBLE // a calendar reminder names its account too
             if (isMail && manager.getNotificationChannel(channel) == null) mail(account, name.ifEmpty { app.getString(R.string.app_name) })
             app.main.post { build(o, id, account, message, isMail, name, channel) }
         }
@@ -59,7 +59,7 @@ class Notices(private val app: App) {
         val title = o.optString("title").take(200); val body = o.optString("body").take(1000)
         val b = NotificationCompat.Builder(app, channel).setSmallIcon(R.drawable.ic_notice).setColor(COLOR).setContentTitle(title).setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body)).setAutoCancel(true).setSilent(o.optBoolean("silent")).setWhen(System.currentTimeMillis()).setShowWhen(true)
-            .setContentIntent(open(id, message, account)).setCategory(if (isMail) NotificationCompat.CATEGORY_EMAIL else if (account.isEmpty()) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_ERROR)
+            .setContentIntent(open(id, message, account)).setCategory(if (isMail) NotificationCompat.CATEGORY_EMAIL else if (channel == REMIND) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_ERROR)
         if (isMail) {
             b.setSubText(name).setGroup(group).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(NotificationCompat.Builder(app, channel).setSmallIcon(R.drawable.ic_notice).setColor(COLOR).setContentTitle(app.getString(R.string.new_message)).setContentText(name).build())
@@ -95,6 +95,7 @@ class Notices(private val app: App) {
         post.cancel(id, ONE)
         if (group != null && mine(group).none { it.tag != id }) post.cancel(SUMMARY + group.removePrefix(MAIL), ONE)
     }
+    fun dismissAll(start: String) = manager.activeNotifications.mapNotNull { it.tag }.filter { it.startsWith(start) }.forEach(::dismiss)
     /** Android has no number of its own for an app: launchers take it from the notifications, the widget shows it. */
     fun count(unread: Int) {
         val before = app.prefs.getInt(UNREAD, -1)

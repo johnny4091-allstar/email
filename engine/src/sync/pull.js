@@ -4,7 +4,7 @@
 import { chunks, marks } from '../db.js';
 import { LOCAL, SHARED } from '../store.js';
 import { newId } from '../util.js';
-import { Refused } from './line.js';
+import { Refused, tuning } from './line.js';
 import { HEADERS, bare, digestMessage, flagsOf, marked, short, textPart } from './shape.js';
 import { fetch, open, pack, search, status } from './wire.js';
 import { assignThreads, byMessageId } from './threads.js';
@@ -207,6 +207,18 @@ export function createPull(ctx, { book, change }) {
       }
       return gone;
     },
+    /** Compare these messages of the open folder one by one with the server: flags, and whether they are there at all. Returns how many are gone. */
+    async compare(client, id, row, uids, gm) {
+      if (!uids.length) return 0;
+      const list = await fetch(client, uids, { flags: true, ...(gm && { labels: true }) }), there = new Set(list.map((m) => m.uid));
+      return pull.drop(row, [...uids.filter((u) => !there.has(u)), ...(await pull.flags(id, row, list, gm))]);
+    },
+    /** The server gave nothing for this message of the open folder. Only when it also says that it is gone, its place is forgotten. */
+    async absent(client, row, uid) {
+      if ((await search(client, { uid: String(uid), deleted: false })).length) return false;
+      await pull.drop(row, [uid]);
+      return true;
+    },
     /** These UIDs are gone. Their messages stay until settle() knows whether they turned up elsewhere. */
     async drop(row, uids) {
       let n = 0;
@@ -230,22 +242,26 @@ export function createPull(ctx, { book, change }) {
     },
     /**
      * Find out what changed in one folder since last time, without reading what is known already.
-     * Returns { news: UIDs that are new, gone: how many messages left, first: true when the folder was never read }.
+     * Returns { news: UIDs that are new, strays: older ones that should be here and are not, gone: how many messages left }.
      */
     async look(client, id, row, { deep = false, gm = null } = {}) {
       const box = await open(client, row.path, { fresh: true });
-      if (row.dropped) return { news: [], gone: 0, first: false };
+      if (row.dropped) return { news: [], strays: [], gone: 0 };
       if (!box.uidnext) box.uidnext = box.exists ? Math.max(0, ...(await fetch(client, '*', {})).map((m) => m.uid)) + 1 : 1; // a server that does not tell
       if ((row.uidvalidity && row.uidvalidity !== box.uidvalidity) || (row.uidnext && box.uidnext < row.uidnext)) await pull.forget(row);
       if (!row.uidnext) {
+        await pull.compare(client, id, row, await allUids(row), gm); // moved here by us before we ever looked
         await update(row, { uidvalidity: box.uidvalidity, uidnext: box.uidnext, modseq: box.modseq, total: row.extra.all ? null : box.exists, unseen: row.now?.unseen ?? null, extra: { exists: box.exists, checked: row.extra.checked ?? Date.now() } });
-        return { news: [], gone: 0, first: true };
+        return { news: [], strays: [], gone: 0 };
       }
-      const last = row.uidnext - 1, uids = await allUids(row), below = uids.filter((u) => u <= last), low = below[0], gone = new Set();
+      const last = row.uidnext - 1, gone = new Set(), [{ low, below }] = await db.all('SELECT MIN(uid) AS low, COALESCE(SUM(uid <= ?), 0) AS below FROM places WHERE folder = ?', [last, row.id]);
+      const ours = async (n) => (await db.all('SELECT uid FROM places WHERE folder = ? AND uid <= ? ORDER BY uid DESC LIMIT ?', [row.id, last, n])).map((r) => r.uid).reverse(); // only when they are compared one by one: a folder can hold 100,000
       const news = box.uidnext > row.uidnext && box.exists ? (await search(client, { uid: `${row.uidnext}:*` })).filter((u) => u >= row.uidnext) : [];
+      // What we moved or uploaded here ourselves is new to the folder, but not to us. Somebody may have changed it since.
+      const own = (await db.all('SELECT uid FROM places WHERE folder = ? AND uid > ?', [row.id, last])).map((r) => r.uid), lost = await pull.compare(client, id, row, own, gm);
       const heard = (e) => { if (e.uid && e.path === row.path) gone.add(e.uid); };
       let list = [], all = false;
-      if (low && box.exists) {
+      if (below && box.exists) {
         const what = { flags: true, ...(gm && { labels: true }) };
         if (box.modseq && row.modseq) {
           if (BigInt(box.modseq) > BigInt(row.modseq)) {
@@ -253,31 +269,32 @@ export function createPull(ctx, { book, change }) {
             try { list = await fetch(client, `${low}:${last}`, what, { changedSince: BigInt(row.modseq) }); } finally { client.off('expunge', heard); }
           }
         } else if (deep || row.now?.unseen !== row.unseen || row.hint) {
-          const part = deep ? below : below.slice(-1000); // no change numbers: compare, the recent ones often and all of them now and then
+          const part = await ours(deep ? 1e9 : 1000); // no change numbers: compare, the recent ones often and all of them now and then
           list = await fetch(client, part.length > 300 ? `${part[0]}:${last}` : part, what);
-          all = part.length === below.length;
-          if (all) { const there = new Set(list.map((m) => m.uid)); for (const u of below) if (!there.has(u)) gone.add(u); }
+          all = part.length === below;
+          if (all) { const there = new Set(list.map((m) => m.uid)); for (const u of part) if (!there.has(u)) gone.add(u); }
         }
       }
-      const have = new Set(uids);
-      for (const u of [...gone]) if (!have.has(u)) gone.delete(u);
+      if (gone.size) { const have = new Set((await known(row, gone)).map((r) => r.uid)); for (const u of [...gone]) if (!have.has(u)) gone.delete(u); }
       for (const u of await pull.flags(id, row, list, gm)) gone.add(u);
       // Do the numbers add up? If not, ask which of ours are still there.
-      const rest = row.extra.rest, expect = below.length - gone.size + (rest ?? 0) + news.length, own = uids.length - below.length;
+      const rest = row.extra.rest, expect = below - gone.size + (rest ?? 0) + news.length;
       const doubt = !box.exists || (row.extra.filled ? rest == null || box.exists !== expect : !all && !client.enabled.has('QRESYNC') && (deep || row.hint || box.exists !== (row.extra.exists ?? -1) + news.length));
-      if (doubt && low) {
-        const there = new Set(box.exists ? await search(client, { uid: `${low}:${last}`, deleted: false }) : []);
-        for (const u of below) if (!there.has(u)) gone.add(u);
+      let strays = [];
+      if (doubt && (below || row.complete)) {
+        const there = new Set(box.exists ? await search(client, { uid: `${row.complete ? 1 : low}:${Math.max(1, last)}`, deleted: false }) : []), mine = await ours(1e9);
+        for (const u of mine) if (!there.has(u)) gone.add(u);
+        if (row.complete) { const have = new Set(mine); strays = [...there].filter((u) => u <= last && !have.has(u)); } // everything was here once: these got lost on our side
       }
-      const n = await pull.drop(row, gone), left = below.length - n;
+      const n = await pull.drop(row, gone), left = below - n;
       const patch = { modseq: box.modseq, extra: { exists: box.exists } };
       if (row.extra.filled) { patch.extra.rest = Math.max(0, box.exists - left - news.length); }
       if (!news.length) { patch.uidnext = Math.max(row.uidnext, box.uidnext); patch.extra.checked = Date.now(); }
       if (!row.extra.all) { patch.total = box.exists; if (row.now) patch.unseen = row.now.unseen; }
       await update(row, patch);
       row.hint = false;
-      if (n || news.length > own) await pull.finished(client, row);
-      return { news, gone: n, first: false };
+      if (n || lost || news.length > own.length) await pull.finished(client, row);
+      return { news, strays, gone: n + lost };
     },
     /** Gmail's inbox and labels are not read by themselves, so their numbers come from the server until everything is on the device. */
     async countViews(id, rows) {
@@ -323,7 +340,7 @@ export function createPull(ctx, { book, change }) {
         if (srv.pending) { // the server took it and does not show it yet: be patient
           const since = patience.get(r.id) || Date.now();
           patience.set(r.id, since);
-          if (Date.now() - since < 15 * 60000) continue;
+          if (Date.now() - since < tuning.patience) continue;
           patience.delete(r.id);
         }
         if (r.deleted) { purge.push(r.id); continue; }
@@ -338,12 +355,12 @@ export function createPull(ctx, { book, change }) {
       await pull.purge(purge);
       return lost.length;
     },
-    /** Forget messages that were deleted for good. One that Undo has brought back meanwhile stays: `deleted` is asked in the same step. */
     /** Statements that remember a copy which has been replaced. The push takes it off the server, after a check that it is still the same message. */
     async discard(id, place, row) {
       const uidvalidity = place.uidvalidity ?? (await book.byId(id, place.folder))?.uidvalidity, msgid = place.msgid ?? bare(row?.json.msgid);
       return [['DELETE FROM places WHERE folder = ? AND uid = ?', [place.folder, place.uid]], ['INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', [`discard:${id}:${place.folder}:${place.uid}`, JSON.stringify({ folder: place.folder, uid: place.uid, uidvalidity, msgid })]]];
     },
+    /** Forget messages that were deleted for good. One that Undo has brought back meanwhile stays: `deleted` is asked in the same step. */
     async purge(ids) {
       for (const part of chunks(ids, 200)) {
         const q = inside(part);

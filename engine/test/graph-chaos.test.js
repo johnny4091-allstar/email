@@ -14,7 +14,7 @@ async function run(seed, { two = false } = {}) {
   const next = random(seed), one = (list) => list[Math.floor(next() * list.length)], names = two ? ['ann', 'ben'] : ['ann'], boxes = {};
   for (const n of names) { boxes[n] = await new FakeGraph().start(); open.push(() => boxes[n].stop()); boxes[n].n = n === 'ben' ? 50000 : 0; }
   const { ann } = boxes, extra = ann.folder('Work').id, places = ['inbox', 'archive', 'deleteditems', 'junkemail', extra];
-  if (one([true, false])) ann.rules.deleteTo = 'trash';
+  if (one([true, false])) ann.rules.deleteTo = one(['trash', 'recoverable']);
   for (const b of Object.values(boxes)) { b.rules.thin = seed % 2 === 0; b.restless = seed % 3 === 0; }
   for (let i = 0; i < 25; i++) ann.add(one(places), { subject: `S${i}`, msgid: `s${i}@example.test`, at: Date.now() - i * HOUR, read: next() > 0.5 });
   let x = await app(boxes); open.push(() => x.stop());
@@ -30,7 +30,7 @@ async function run(seed, { two = false } = {}) {
       else if (m && what < 0.52) { await x.commit({ kind: 'remove', id: m.id }); removed.set(m.msgid, m); }
       else if (what < 0.56 && removed.size) { const [msgid, item] = one([...removed]); if ((await x.store.row(item.id))?.deleted) { await x.commit({ kind: 'add', item }); removed.delete(msgid); } }
       else if (two && m && what < 0.66) { const to = m.account === 'ann' ? 'ben' : 'ann'; await x.commit({ id: m.id, patch: { account: to, folder: one(uis.slice(0, 4)) } }); }
-      const box = one(Object.values(boxes)), there = one([...box.messages.values()].filter((v) => box.folders.has(v.folder))), act = next();
+      const box = one(Object.values(boxes)), there = one([...box.messages.values()].filter((v) => !box.folders.get(v.folder).hidden)), act = next();
       if (there && act < 0.15) box.set(there, { read: !there.read });
       else if (there && act < 0.25) box.set(there, { flag: there.flag === 'flagged' ? 'notFlagged' : 'flagged' });
       else if (there && act < 0.4) box.move(there, one(places.slice(0, 4)));
@@ -49,12 +49,12 @@ async function run(seed, { two = false } = {}) {
   for (let i = 0; i < 4; i++) for (const n of names) await x.pass(n);
   const uiOf = (box, name, m) => ({ inbox: 'inbox', archive: 'archive', deleteditems: 'trash', junkemail: 'junk', drafts: 'drafts', sentitems: 'sent' })[box.folders.get(m.folder).well] || work;
   const line = (subject, account, folder, read, flag) => `${subject} ${account} ${folder} ${read ? 'read' : 'new'} ${flag ? 'flag' : '-'}`;
-  const server = Object.entries(boxes).flatMap(([n, b]) => [...b.messages.values()].map((m) => line(m.subject, n, uiOf(b, n, m), m.read, m.flag === 'flagged'))).sort();
-  const here = (await Promise.all(names.map((n) => x.all(null, n)))).flat().map((m) => line(m.subject, m.account, m.folder, !m.unread, m.flagged)).sort();
+  const server = Object.entries(boxes).flatMap(([n, b]) => [...b.messages.values()].filter((m) => !b.folders.get(m.folder).hidden).map((m) => line(m.subject, n, uiOf(b, n, m), m.read, m.flag === 'flagged'))).sort();
+  const here = (await Promise.all(names.map((n) => x.all(null, n)))).flat().filter((m) => !m.local).map((m) => line(m.subject, m.account, m.folder, !m.unread, m.flagged)).sort();
   assert.deepEqual(here, server, `both sides agree (seed ${seed})`);
-  const have = new Set(server.map((s) => s.split(' ')[0]));
+  const have = new Set(server.map((s) => s.split(' ')[0])), only = new Set((await Promise.all(names.map((n) => x.all(null, n)))).flat().filter((m) => m.local).map((m) => m.subject)); // brought back after it was deleted for good
   assert.equal(have.size, server.length, `nothing twice (seed ${seed})`);
-  for (let i = 0; i < added; i++) if (!have.has(`S${i}`)) assert.ok(removed.has(`s${i}@example.test`) || purged.has(`s${i}@example.test`), `S${i} was lost (seed ${seed})`);
+  for (let i = 0; i < added; i++) if (!have.has(`S${i}`) && !only.has(`S${i}`)) assert.ok(removed.has(`s${i}@example.test`) || purged.has(`s${i}@example.test`), `S${i} was lost (seed ${seed})`);
   const { twice, orphans, dirty } = await x.check();
   assert.deepEqual([twice, orphans, dirty, Object.values(boxes).flatMap((b) => b.trouble), x.logs], [0, 0, 0, [], []], `seed ${seed}`);
 }

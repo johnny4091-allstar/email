@@ -13,9 +13,16 @@
     <string name="channel_trouble">Account problems</string>
     <string name="channel_checking">Checking for mail</string>
     <string name="checking">Checking for mail</string>
-    <string name="reply_lost">Your answer was not sent. Tap to open the message.</string>
+    <string name="reply_lost">Your answer may not have been sent. Look in Sent before you write it again.</string>
     <string name="limits_title">New mail may come late</string>
     <string name="limits_text">This phone stops Aerogram in the background to save battery. You would see new mail, reminders and scheduled messages only when you open the app.\n\nTo change this, open the settings of Aerogram, tap Battery (some phones say App battery usage) and choose Optimized or Unrestricted. On some phones you also have to allow Autostart there.</string>
+    <string name="pageless_text">On this phone the mail engine does not start while Aerogram is closed. For accounts with a password you still hear that there is new mail. Everything else, also reminders and scheduled messages, waits until you open the app.\n\nUpdating Android System WebView in the Play Store may help.</string>
+    <string name="peek_title">New mail in %s</string>
+    <string name="peek_text">Tap to open Aerogram.</string>
+    <string name="tap_lost">Your tap may not have been carried out</string>
+    <string name="tap_lost_text">Aerogram could not finish its work in the background. Tap to look at the message.</string>
+    <string name="due_late">Something is waiting for you</string>
+    <string name="due_late_text">A scheduled message or a reminder may be due, but Aerogram could not finish its work in the background. Open the app to catch up.</string>
     <string name="limits_open">Open settings</string>
     <string name="not_now">Not now</string>
     <string name="update_webview">Update</string>

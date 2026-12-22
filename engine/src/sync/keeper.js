@@ -4,11 +4,14 @@ import { Line, Refused, connect, pauseAfter, tuning } from './line.js';
 import { BATCH, gmailOf } from './pull.js';
 import { createState } from './push.js';
 
-const MINUTE = 60000, FIRST_LOOK = 50;
+const MINUTE = 60000, HOUR = 60 * MINUTE, FIRST_LOOK = 50;
 /** Folders in the order people miss them. */
 const ORDER = ['inbox', 'sent', 'drafts', 'archive', null, 'trash', 'junk'];
 export const readable = (r) => !r.dropped && !r.extra.noselect && !r.extra.virtual;
 const needsMore = (r, days) => readable(r) && !r.extra.gone && (!r.extra.filled || (r.extra.days !== 0 && (days === 0 || days > r.extra.days)));
+
+/** The server refused to show it a moment ago. It is tried again after an hour, and nobody waits for it. */
+const unreadable = (r) => r.failed > Date.now() - HOUR;
 
 export class Keeper {
   constructor(ctx, kit, id) {
@@ -38,7 +41,7 @@ export class Keeper {
     // Being turned away for a moment is normal at the large providers and not worth a warning at once.
     if (e?.code !== 'busy' || ++this.busyTimes > 3) { this.failing = true; this.ctx.fail(this.id, e); }
     if (['signin', 'auth', 'tls', 'invalid', 'refused'].includes(e?.code)) this.line.until = Math.max(this.line.until, Date.now() + 30 * MINUTE); // trying a wrong password again and again locks accounts
-    this.kick('full', Math.max(2000, this.line.until - Date.now()) + 200);
+    this.kick('full', Math.max(tuning.pauses[0], this.line.until - Date.now()) + 100);
   }
 
   // --- a full pass ----------------------------------------------------------------------------------------
@@ -64,6 +67,8 @@ export class Keeper {
     }, { again: true });
     for (const text of refused) ctx.emit('toast', { text });
     state.folders = false;
+    for (const x of state.held) state.skip.delete(x); // they waited for a folder
+    state.held.clear();
     await this.push();
 
     const compare = deep || Date.now() - this.deepAt > 60 * MINUTE, rows = await this.kit.book.rows(id);
@@ -86,6 +91,8 @@ export class Keeper {
       this.kick('full', 5000);
       return;
     }
+    for (let end = found.strays.length; end > 0; end -= BATCH) await this.run(async (client) => pull.take(client, id, row, found.strays.slice(Math.max(0, end - BATCH), end), { gm: await this.gm() }), { again: true });
+    if (found.strays.length) await this.run((client) => pull.finished(client, row), { again: true });
     if (!found.news.length) return;
     const last = found.news.at(-1), arrivals = row.role === 'inbox' || row.extra.all;
     for (let end = found.news.length; end > 0; end -= BATCH) { // the newest first; `uidnext` moves only when all of them are here
@@ -115,7 +122,7 @@ export class Keeper {
     let lost = await pull.limbo(id);
     const sure = new Map([...lost].filter(([k]) => missing.has(k)));
     if ([...lost.keys()].some((k) => !missing.has(k))) this.again = true; // went missing just now: one more pass to be sure
-    const open = (await book.rows(id)).filter((r) => readable(r) && !r.extra.filled);
+    const open = (await book.rows(id)).filter((r) => readable(r) && !r.extra.filled && !unreadable(r));
     if (sure.size && open.length) {
       if (sure.size > 200) return; // a folder is being read anew; most of them will turn up there
       const ids = [...new Set(sure.values())].filter((x) => x && !x.startsWith('none-'));
@@ -170,7 +177,7 @@ export class Keeper {
     const { ctx, id } = this, { pull, book } = this.kit;
     let done = 0, told = false, shown = 0;
     for (let i = 0; i < rounds && !this.stopped; i++) {
-      const account = await ctx.store.account(id), days = account?.private?.sync?.days ?? 90, rows = (await book.rows(id)).filter((r) => needsMore(r, days) && !r.failed);
+      const account = await ctx.store.account(id), days = account?.private?.sync?.days ?? 90, rows = (await book.rows(id)).filter((r) => needsMore(r, days) && !unreadable(r));
       if (!account || !rows.length) break;
       const rank = (r) => (r.rounds || 0) * (r.role === 'inbox' || r.extra.all ? 1 : 2) + ORDER.indexOf(r.role) / 100 + (r.role === 'inbox' || r.extra.all ? 0 : 0.5);
       const row = rows.sort((a, b) => rank(a) - rank(b))[0];
@@ -188,7 +195,7 @@ export class Keeper {
         }, { level: 0, again: true });
       } catch (e) {
         if (!(e instanceof Refused)) { if (told && this.live) this.failing = true; throw e; }
-        row.failed = true; // a folder that cannot be read must not stop the others; it is tried again with the next start
+        row.failed = Date.now(); // a folder that cannot be read must not stop the others
         continue;
       }
       const left = rows.reduce((n, r) => n + (r.todo ? r.todo.length : Math.min(r.now?.exists || 0, 1000)), 0);

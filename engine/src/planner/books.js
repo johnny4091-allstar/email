@@ -1,11 +1,11 @@
 // The calendars and address books of the accounts: which there are, when they are looked at, and in what order.
-import { MailError, lower, same } from '../util.js';
+import { MailError, same } from '../util.js';
 import { windowAround } from './model.js';
 import { whoIs } from './ical.js';
 import { deviceZone, zoneOf, UTC, localMidnight, DAY } from './zones.js';
 
 /** Times in milliseconds; tests shorten them. */
-export const pace = { poll: 10 * 60000, soon: 1500, again: 60000, rediscover: 7 * 864e5, unsupported: 864e5, vanish: 10 * 60000, window: 30 * 864e5 };
+export const pace = { poll: 10 * 60000, soon: 1500, again: 60000, rediscover: 7 * 864e5, unsupported: 864e5, vanish: 10 * 60000, window: 30 * 864e5, wait: 30000 };
 const SERVICE = { events: 'calendar', contacts: 'contacts' }, COLOURS = ['#0a63c9', '#0f766e', '#6b3fc0', '#a15c07', '#b02a6b', '#3f7d20', '#d33b2c', '#596070'];
 const isGraph = (p) => p?.api === 'graph' || p?.oauth === 'microsoft';
 
@@ -102,7 +102,11 @@ export function createBooks(ctx, ledger, adapters, hooks = {}) {
     const away = new Set(Object.values(book.homes).filter((h) => h.missing).map((h) => h.id));
     return { c, account, adapter, who: await whoOf(account, book.place.addresses), homes, away, all, book };
   }
-  async function pull(b, reason) {
+  /**
+   * Bring over what changed. `looked`: when the list of calendars was read, whose marks say which of them changed at all.
+   * Without it no mark is trusted and every calendar is asked: something is missing and may have moved to another one.
+   */
+  async function pull(b, reason, looked) {
     const window = windowAround(), now = Date.now();
     let first = null;
     for (const home of b.homes.values()) {
@@ -110,7 +114,8 @@ export function createBooks(ctx, ledger, adapters, hooks = {}) {
       const at = { ...b, home }, old = home.windowAt && now - home.windowAt > pace.window;
       try {
         if (old) await ledger.again(at, null, true); // what lies too far back leaves the device
-        const state = await b.adapter.changes(b.account, home, old ? null : home.state, { who: b.who, reason, window, known: await ledger.known(b.c, home.id), knownGroups: b.c === 'contacts' ? await ledger.groupsKnown(home.id) : null, load: (key) => ledger.item(b.c, home.id, key), take: (part) => (over(b.account.id) ? Promise.reject(new MailError('cancelled', 'The app is closing.')) : ledger.absorb(at, part)) });
+        await ledger.reclaim(at);
+        const state = await b.adapter.changes(b.account, home, old ? null : home.state, { who: b.who, reason, window, sure: !looked, known: await ledger.known(b.c, home.id), knownGroups: b.c === 'contacts' ? await ledger.groupsKnown(home.id) : null, load: (key) => ledger.item(b.c, home.id, key), take: (part) => (over(b.account.id) ? Promise.reject(new MailError('cancelled', 'The app is closing.')) : ledger.absorb(at, part)) });
         // Read again before writing: the state must never be newer than what was stored.
         home.state = state; home.windowAt = old || !home.windowAt ? now : home.windowAt;
         await save(b.account.id, b.c, b.book);
@@ -120,7 +125,7 @@ export function createBooks(ctx, ledger, adapters, hooks = {}) {
       }
     }
     if (first) throw first;
-    if (b.c === 'events') ledger.seen(b.account.id, now);
+    if (b.c === 'events') ledger.seen(b.account.id, looked || now);
   }
   /** Calendars that went away, or that are no longer wanted. */
   async function tidyUp(account, c, book, everything = false) {
@@ -148,6 +153,7 @@ export function createBooks(ctx, ledger, adapters, hooks = {}) {
       return Infinity;
     }
     if (pushOnly && !book.place) return Infinity;
+    const looked = Date.now();
     await rezone();
     if (!pushOnly) {
       if (c === 'events') { // taken out of the app together with its events: nothing of that is meant for the server
@@ -166,7 +172,7 @@ export function createBooks(ctx, ledger, adapters, hooks = {}) {
     const urgent = reason === 'asked' || reason === 'online';
     let out = await ledger.push(b, { urgent });
     if (out.error && ['offline', 'timeout', 'signin', 'auth', 'tls'].includes(out.error.code)) throw Object.assign(out.error, { next: out.next });
-    if (!pushOnly || out.look) await pull(b, reason);
+    if (!pushOnly || out.look) { const job = () => pull(b, reason, out.look ? null : looked); await (c === 'events' && hooks.first && [...b.homes.values()].some((h) => !h.windowAt) ? hooks.first(account.id, job) : job()); }
     if (out.look) out = await ledger.push(b, { urgent });
     if (out.error) ctx.log('warn', `planner: a change is waiting (${out.error.code})`);
     return out.next;
@@ -232,7 +238,8 @@ export function createBooks(ctx, ledger, adapters, hooks = {}) {
         if (!r.deleted) ops.push({ kind: 'remove', c: r.c, id: r.id });
       }
       for (const h of homes) sql.push(['DELETE FROM planner_items WHERE home = ?', [h]]);
-      sql.push(['DELETE FROM planner_invitations WHERE account = ?', [account.id]], ['DELETE FROM meta WHERE k IN (?, ?)', [keyOf(account.id, 'events'), keyOf(account.id, 'contacts')]]);
+      for (const w of await db.all('SELECT doc, json FROM planner_wishes')) if (JSON.parse(w.json).account === account.id) sql.push(['DELETE FROM planner_wishes WHERE doc = ?', [w.doc]]);
+      sql.push(['DELETE FROM planner_invitations WHERE account IN (?, ?)', [account.id, `out:${account.id}`]], ['DELETE FROM meta WHERE k IN (?, ?, ?)', [keyOf(account.id, 'events'), keyOf(account.id, 'contacts'), `planner:mail:${account.id}`]]);
       await db.run(...sql);
       if (ops.length) { ctx.emit('patch', { ops }); hooks.changed?.(ops); }
     });
@@ -241,10 +248,16 @@ export function createBooks(ctx, ledger, adapters, hooks = {}) {
 
   return {
     sync, forget, adapterFor, whoOf,
+    /** Is a change waiting that belongs to this account? */
+    async unsent(account) { const b = await bookFor(account, 'events', await load(account.id, 'events')); return !!b && ledger.waiting('events', b.homes); },
+    /** Run a job on the calendars of an account while nothing else does. */
+    using: (id, job) => lock(`planner:${id}`, job),
+    /** The calendar an event was in, also when it is no longer there. */
+    async homeAt(account, home) { const b = await bookFor(account, 'events', await load(account.id, 'events')), h = b?.book.homes[home]; return h ? { ...b, home: h } : null; },
     /** The book of an account as it was last seen, for work on a single event. */
     async open(account, c) { return bookFor(account, c, await load(account.id, c)); },
     troubles: () => [...troubles.values()],
     stop() { stopped = true; }, start() { stopped = false; },
-    online: () => host.online?.() !== false, lower,
+    online: () => host.online?.() !== false,
   };
 }

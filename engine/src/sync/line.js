@@ -8,6 +8,8 @@ export const tuning = {
   silence: 60000, // a job that hears nothing for this long has lost its connection
   grace: 20000, // a folder is deleted on the server only this long after the person did it, so that Undo costs nothing
   young: 5000, // a folder known for a shorter time than this cannot have been deleted on purpose: the interface has not shown it yet
+  later: 60000, // before a wish that could not be carried out now is tried again
+  patience: 120000, // a message that the server took without saying where it is may stay unseen this long
   pauses: [2, 5, 15, 30, 60, 120, 300, 600].map((s) => s * 1000), // between attempts to connect
 };
 

@@ -12,7 +12,7 @@ import { byMessageId } from '../sync/threads.js';
 import { bare } from '../mime/message.js';
 import { SELECT, EXPAND, LIGHT, editedElsewhere, entryOf, factsOf, filesOf, isWhole, messageUrl, query, receivedAt, threadOf, withHeaders } from './entry.js';
 import { folderUrl } from './folders.js';
-import { discardSql, discards, elsewhere, dropPlace, gidOf, known, placed, purge, putPlaces, uidOf, writer } from './places.js';
+import { discardSql, discards, elsewhere, dropPlace, erasing, gidOf, known, placed, purge, putPlaces, uidOf, writer } from './places.js';
 
 const DAY = 864e5;
 const RECHECK = 3 * DAY;       // Graph can miss a message that was moved out and back, so now and then everything is compared
@@ -101,7 +101,9 @@ export function createPull(ctx, { graph, folders }) {
     }
     if (row.role === 'sent') { // Exchange may have given the message another Message-ID
       const left = list.filter((m) => !take.has(m.id) && !m.isDraft);
-      const waiting = left.length ? (await db.all("SELECT m.* FROM messages m WHERE m.account = ? AND m.folder = 'sent' AND m.srv IS NULL AND m.deleted = 0 AND m.date > ? AND NOT EXISTS (SELECT 1 FROM places p WHERE p.message = m.id) LIMIT 200", [account.id, Date.now() - 7 * DAY])).map(open).filter((r) => !used.has(r.id)) : [];
+      const none = "m.srv IS NULL AND m.deleted = 0 AND NOT EXISTS (SELECT 1 FROM places p WHERE p.message = m.id)";
+      const found = left.length ? await db.all(`SELECT m.* FROM messages m WHERE m.account = ? AND m.folder = 'sent' AND m.date > ? AND ${none} LIMIT 200`, [account.id, Date.now() - 7 * DAY]) : [];
+      const waiting = found.map(open).filter((r) => !used.has(r.id));
       for (const m of left) { const r = waiting.find((x) => !used.has(x.id) && alike(x.json, entryOf(m, account.id))); if (r) { used.add(r.id); take.set(m.id, r); } }
     }
     return { take, skip };
@@ -207,7 +209,7 @@ export function createPull(ctx, { graph, folders }) {
   /** The copy at the server is gone. */
   async function forget(account, r) {
     if (r.account !== account.id && (await elsewhere(db, account.id, r.id))) { await db.run(dropPlace(account.id, r.id)); return; } // it lives on in the other account
-    if (await purge(db, r.id)) return;
+    if (await purge(db, r.id) || (await db.meta(erasing(r.id)))) return; // deleted by us and wanted back: push.js sees to it
     await still(async (put) => {
       const now = await store.row(r.id);
       // Something that waits to be sent, or text that is not saved yet, does not go because its draft was deleted elsewhere.
@@ -238,7 +240,10 @@ export function createPull(ctx, { graph, folders }) {
    */
   async function folder(account, row, { until = Infinity } = {}) {
     const g = graph(account.id), days = wanted(account);
-    if (row.extra.days !== undefined && row.extra.days !== days) await folders.save(row, { json: { link: undefined, days: undefined, fill: undefined, ...(row.extra.days && (!days || days > row.extra.days) && { done: undefined }) } }); // a longer range is read again, known mail costs nothing
+    if (row.extra.days !== undefined && row.extra.days !== days) { // a longer range is read again, known mail costs nothing
+      const longer = row.extra.days && (!days || days > row.extra.days);
+      await folders.save(row, { json: { link: undefined, days: undefined, fill: undefined, ...(longer && { done: undefined }) } });
+    }
     let restarts = 0;
     for (let turn = 0; turn < 100000; turn++) {
       if (row.dropped || row.extra.missing) return true;

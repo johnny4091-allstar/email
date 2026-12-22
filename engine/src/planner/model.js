@@ -21,7 +21,7 @@ export const subOf = (rid, allDay) => `@${allDay ? dateStamp(rid) : timeStamp(ri
 export const ridOf = (sub) => { const s = sub && parseStamp(sub.slice(1)); return s ? s.wall : null; };
 
 /** The days the interface would show for a repeat it knows. The same arithmetic as occurrences() in js/views/calendar.js. */
-function shownDays(repeat, base, from, to) {
+export function shownDays(repeat, base, from, to) {
   const out = [], unit = { daily: 1, weekdays: 1, weekly: 7 }[repeat], months = { monthly: 1, yearly: 12 }[repeat];
   const a = new Date(from), b = new Date(base), gap = unit ? Math.round((dayWall(from) - dayWall(base)) / DAY) / unit : ((a.getFullYear() - b.getFullYear()) * 12 + a.getMonth() - b.getMonth()) / months;
   for (let i = Math.max(0, Math.floor(gap) - 2); ; i++) {

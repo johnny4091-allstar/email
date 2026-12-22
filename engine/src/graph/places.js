@@ -68,9 +68,16 @@ export const dropPlace = (account, message) => ['DELETE FROM places WHERE messag
  * taken away afterwards (upload.js, not before `after`), so neither a crash nor a lost connection leaves two drafts or none.
  */
 const DROP = 'graph:drop:';
-export const discardSql = (account, gid, srv) => ['INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', [DROP + gid, JSON.stringify({ account, gid, sum: srv?.sum, mod: srv?.mod })]];
+export const discardSql = (account, gid, srv, after) => ['INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', [DROP + gid, JSON.stringify({ account, gid, sum: srv?.sum, mod: srv?.mod, after })]];
 export const discards = async (db, account) => (await db.all("SELECT v FROM meta WHERE k LIKE 'graph:drop:%'")).map((r) => JSON.parse(r.v)).filter((d) => d.account === account);
 export const discarded = (gid) => ['DELETE FROM meta WHERE k = ?', [DROP + gid]];
+
+/** Noted before a message is deleted for good. When Undo comes after that, it was us and not somebody else, see push.js. */
+const ERASED = 'graph:erase:';
+export const erasing = (id) => ERASED + id;
+export const erasingSql = (account, message, gid) => ['INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', [erasing(message), JSON.stringify({ account, message, gid })]];
+export const erasedSql = (message) => ['DELETE FROM meta WHERE k = ?', [erasing(message)]];
+export const erasures = async (db, account) => (await db.all("SELECT v FROM meta WHERE k LIKE 'graph:erase:%'")).map((r) => JSON.parse(r.v)).filter((n) => n.account === account);
 
 /** Forget a message whose copy at the server is gone and that was only hidden here. False when Undo brought it back meanwhile. */
 export async function purge(db, id) {

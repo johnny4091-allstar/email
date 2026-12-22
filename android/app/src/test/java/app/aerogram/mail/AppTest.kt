@@ -70,6 +70,10 @@ class AppTest {
         RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(Notices.REPLY).build()), i, android.os.Bundle().apply { putCharSequence(Notices.REPLY, "Yes, at noon") }); NoticeButton().onReceive(app, i); settle()
         assertEquals(before + 1, jobs()); assertFalse("n1" in shown())
     }
+    @Test fun `reminders, trouble and mail each have their channel`() {
+        for (o in listOf("""{"id":"event/e1","title":"Dentist","body":"in 15 minutes","account":"a1","event":"e1","start":1,"actions":[]}""", """{"id":"send-m1","title":"Not sent","body":"x","account":"a1","message":"m1"}""", """{"id":"n1","title":"Jane","body":"x","account":"a1","message":"m2"}""")) app.notices.show(JSONObject(o)); settle()
+        assertEquals(mapOf("event/e1" to "reminders", "send-m1" to "trouble", "n1" to "mail/a1"), shown().filterKeys { !it.startsWith("summary/") }.mapValues { it.value.channelId }); assertEquals(Notification.CATEGORY_REMINDER, shown()["event/e1"]!!.category)
+    }
     @Test fun `without permission nothing is shown and nothing breaks`() { shadowOf(app as Application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS); mail("n1"); assertEquals(emptySet<String>(), shown().keys) }
 
     /** Ours only: WorkManager has one of its own on older phones. */

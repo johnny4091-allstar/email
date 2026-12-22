@@ -8,15 +8,16 @@ import { oneLine, isAddress } from '../mime/message.js';
 import { dateHeader, newMessageId } from '../mime/build.js';
 import { prop, put, first, every, param } from './lines.js';
 import { parseIcs, writeIcs, readSeries, eventsOf, uidOf, newIcs, newUid, storable, methodOf, sequenceOf, stampOf, speaker, applyRequest, applyCancel, applyReply, replyIcs, requestIcs, speakForMyself, addressOf, isMe, cancelledTitle } from './ical.js';
-import { spread, changed, windowAround, subOf, FIELDS } from './model.js';
-import { Stale } from './ledger.js';
+import { spread, changed, windowAround, subOf } from './model.js';
+import { Stale, tuning as ledgerTimes } from './ledger.js';
 import { DAY, deviceZone } from './zones.js';
 
-/** Times in milliseconds; tests shorten them. `patience`: how long an answer waits for a calendar that cannot be reached. */
-export const tuning = { patience: 30 * 60000, look: 60 * DAY, again: 60000 };
+/** Times in milliseconds; tests shorten them. `patience`: how long an answer waits for a calendar that cannot be reached.
+ * `batch`: how many invitations are fetched in one pass. */
+export const tuning = { patience: 30 * 60000, look: 60 * DAY, again: 60000, batch: 25 };
 const LETTERS = 50; // recipients in one message
-/** Services that send invitations in the name of the organiser. */
-const SENDERS = /(^|[.@])(google\.com|googlemail\.com|email\.apple\.com|icloud\.com|outlook\.com|microsoft\.com|yahoo\.com|fastmail\.com|zoho\.com|calendly\.com|zoom\.us)$/i;
+/** Services that send invitations in the name of the organiser. Only addresses that nobody can sign up for. */
+const SENDERS = /^[^@]+@(google\.com|email\.apple\.com|microsoft\.com|zohocalendar\.com|calendly\.com|zoom\.us)$/i;
 
 // --- the letter ---------------------------------------------------------------------------------------------------
 const word = (s) => { // RFC 2047, in pieces that never cut a character
@@ -45,19 +46,24 @@ function whenText(e) {
 }
 const about = (e) => [`${e.title || 'Meeting'}`, `When: ${whenText(e)}${e.repeat ? `, ${{ daily: 'every day', weekdays: 'every weekday', weekly: 'every week', monthly: 'every month', yearly: 'every year' }[e.repeat]}` : e.repeatText ? `, ${e.repeatText.toLowerCase()}` : ''}`, ...(e.location ? [`Where: ${e.location}`] : []), ...(e.link ? [`Online: ${e.link}`] : [])].join('\n');
 
-/** The parts of an invitation the interface shortened, or could not say, taken from the invitation itself. */
+/** The parts of an invitation the interface shortened or could not say, taken from the invitation itself. What the person changed stays. */
 export function complete(json, text, who) {
   try {
     const series = readSeries(parseIcs(text), who).find((s) => s.uid === json.uid), entries = series && spread(series, windowAround()), full = entries && (entries.get('') || [...entries.values()].find((e) => e.start === json.start) || [...entries.values()][0]);
     if (!full) return json;
-    const { reminder: _, response: __, reminders: ___, ...facts } = full, me = json.response || full.response, guests = facts.guests.map((g) => (who.own.has(lower(g.email)) && me ? { ...g, status: me } : g));
-    return { ...json, ...facts, guests, response: me };
+    const me = json.response || full.response, out = { ...json, response: me, organizer: json.organizer || full.organizer }, notes = String(json.notes || '').trim();
+    if (full.notes.startsWith(notes)) out.notes = full.notes;
+    if (!json.repeat && !json.asked?.repeat) for (const k of ['repeat', 'skip', 'complexRepeat', 'repeatText']) if (full[k]) out[k] = full[k];
+    if (full.link) out.link = full.link;
+    if (full.guests.length >= (json.guests || []).length) out.guests = full.guests.map((g) => (who.own.has(lower(g.email)) && me ? { ...g, status: me } : g));
+    return out;
   } catch { return json; }
 }
 
 export function createMeetings(ctx, ledger, books, hooks) {
   const { db, store, lock, emit } = ctx, active = new Set();
   const say = ledger.say, strike = (w) => db.run(['DELETE FROM planner_wishes WHERE doc = ? AND at = ?', [w.doc, w.at]]);
+  const undo = () => ledgerTimes.undo;
   const nameOf = (e) => `“${oneLine(e?.title, 80) || 'an event'}”`;
   let clock = 0;
   const stamp = () => (clock = Math.max(clock + 1, Date.now())); // two wishes never carry the same time
@@ -112,8 +118,8 @@ export function createMeetings(ctx, ledger, books, hooks) {
   /** Did this message really come from the person it speaks for? */
   function honest(m, person) {
     if (!person || m.forged || m.phishing || ['junk', 'trash'].includes(m.folder)) return false;
-    const from = lower(m.from?.email), reply = lower(m.replyAddress?.email), domain = (a) => a.split('@')[1] || '';
-    return from === person || reply === person || (!!domain(person) && domain(from) === domain(person) && !/^(gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|gmx|aol|web|mail)\./.test(domain(person))) || SENDERS.test(from);
+    const from = lower(m.from?.email);
+    return from === person || SENDERS.test(from);
   }
   /** The text of the invitation in a message, fetched when it is not on the device yet. */
   async function textIn(m, { load = false } = {}) {
@@ -130,19 +136,20 @@ export function createMeetings(ctx, ledger, books, hooks) {
    * An invitation, a change, a cancellation or an answer arrived. It is applied to the event it belongs to; an event that is
    * not in the calendar is not put there, because anybody can send an invitation. Safe to call more than once.
    */
-  async function incoming(id, { load = false } = {}) {
+  async function incoming(id, { load = false, asked = false } = {}) {
     await ledger.open();
     return lock('planner:mail', async () => {
       const m = await store.message(id), account = m && (await store.account(m.account));
-      if (!account || (await seenMail(id))) return false;
+      if (!account || (!asked && (await seenMail(id)))) return false;
       const text = await textIn(m, { load }), cal = text && parseIcs(text), method = cal && methodOf(cal), uid = cal && mainUid(cal);
       if (!uid) { if (text) await noted(id); return false; }
-      const done = await apply(account, m, cal, method, uid);
+      const done = await apply(account, m, cal, method, uid, asked);
       await noted(id);
       return done;
     });
   }
-  async function apply(account, m, cal, method, uid) {
+  /** asked: the person answers this very message, so it is taken as it is when it names the same organiser as before. */
+  async function apply(account, m, cal, method, uid, asked) {
     const who = await books.whoOf(account, (await books.open(account, 'events'))?.book.place.addresses), person = speaker(cal, method), places = await placesOf(uid);
     if (method === 'REPLY') {
       const at = newest(cal, uid).at, key = `r:${uid}:${who.own.has(person) ? 'me' : person}`, last = await db.get('SELECT at FROM planner_mail WHERE message = ?', [key]);
@@ -159,8 +166,8 @@ export function createMeetings(ctx, ledger, books, hooks) {
       return true;
     }
     if (!['REQUEST', 'CANCEL', 'PUBLISH', 'ADD', ''].includes(method) || isMe(who, person)) return false;
-    if (!honest(m, person) && !(method !== 'CANCEL' && !places.length)) return false;
     const old = await db.get('SELECT raw FROM planner_invitations WHERE account = ? AND uid = ?', [account.id, uid]), before = old && parseIcs(old.raw), fresh = newest(cal, uid), have = before && newest(before, uid);
+    if (!honest(m, person) && !(asked && method !== 'CANCEL' && (!before || speaker(before, 'REQUEST') === person))) return false;
     if (have && !later(fresh, have)) return false;
     if (method === 'CANCEL') {
       const next = before ? applyCancel(before, cal, uid, who, fresh.at || Date.now()) : null;
@@ -205,41 +212,54 @@ export function createMeetings(ctx, ledger, books, hooks) {
     }
     // Google and Microsoft change the events of their own mailboxes by themselves.
     if (home && account.id === from.id && !(place.item?.raw && book.adapter.copied?.(place.item.raw))) { hooks.look?.(account.id); return; }
-    await patchRows(place.rows, (json, d) => fields({ ...d, sub: d.id.slice(place.doc.length) }, book?.who || null));
+    const who = book?.who || (await books.whoOf(from));
+    await patchRows(place.rows, (json, d) => fields({ ...d, sub: d.id.slice(place.doc.length) }, who));
   }
-  const whoFor = (d) => { const mail = d.json.guests?.map((g) => g.email) || []; return { email: mail[0] || '', name: '', own: new Set(mail.map(lower)), all: new Set() }; };
   /** What a newer invitation says differently from the last one; what the person changed for themselves stays. */
   function news(d, before, cal, uid, who) {
-    const w = who || hooks.everybody || whoFor(d), now = entriesOf(cal, uid, w), was = before ? entriesOf(before, uid, w) : new Map(), next = now.get(d.sub) || now.get('') || (d.sub ? null : [...now.values()][0]), old = was.get(d.sub) || was.get('') || d.json;
+    const now = entriesOf(cal, uid, who), was = before ? entriesOf(before, uid, who) : new Map(), next = now.get(d.sub) || now.get('') || (d.sub ? null : [...now.values()][0]), old = was.get(d.sub) || was.get('') || d.json;
     if (!next || d.sub && !now.has(d.sub)) return null;
     const keys = changed('events', old, next).filter((k) => !['reminder', 'response', 'guests'].includes(k)), patch = Object.fromEntries(keys.map((k) => [k, next[k] ?? (k === 'skip' ? [] : null)]));
     if (['start', 'end', 'allDay'].some((k) => k in patch)) Object.assign(patch, { start: next.start, end: next.end, allDay: next.allDay });
     const moved = 'start' in patch || 'repeat' in patch, status = moved ? 'waiting' : d.json.response;
-    return { ...patch, response: status, guests: next.guests.map((g) => (w.own.has(lower(g.email)) ? { ...g, status } : g)) };
+    return { ...patch, response: status, guests: next.guests.map((g) => (who.own.has(lower(g.email)) ? { ...g, status } : g)) };
   }
-  function cancelled(d, cal, uid) {
+  function cancelled(d, cal, uid, who) {
     const days = eventsOf(cal).filter((c) => uidOf(c) === uid), all = days.some((c) => !first(c, 'RECURRENCE-ID'));
     if (all) return { cancelled: true, title: cancelledTitle(d.json.title || ''), reminder: null };
-    const s = readSeries(cal, whoFor(d)).find((x) => x.uid === uid), off = (s?.days || []).map((x) => subOf(x.rid, x.start.allDay));
+    const s = seriesOf(cal, uid, who), off = (s?.days || []).map((x) => subOf(x.rid, x.start.allDay));
     if (d.sub) return off.includes(d.sub) ? { cancelled: true, title: cancelledTitle(d.json.title || ''), reminder: null } : null;
     return d.json.repeat ? { skip: [...new Set([...(d.json.skip || []), ...off.map((x) => x.slice(1, 9).replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3'))])] } : null;
   }
-  function answeredBy(d, cal, uid, person) {
-    const status = readSeries(cal, whoFor(d)).find((x) => x.uid === uid)?.master?.facts.guests.find((g) => lower(g.email) === person)?.status, i = (d.json.guests || []).findIndex((g) => lower(g.email) === person);
+  function answeredBy(d, cal, uid, person, who) {
+    const status = seriesOf(cal, uid, who)?.master?.facts.guests.find((g) => lower(g.email) === person)?.status, i = (d.json.guests || []).findIndex((g) => lower(g.email) === person);
     return status && i >= 0 && d.json.guests[i].status !== status ? { guests: d.json.guests.with(i, { ...d.json.guests[i], status }) } : null;
   }
 
-  let mark = null;
-  /** Look at the invitations in mail that arrived since the last time. */
+  const marks = new Map();
+  /**
+   * Look at the invitations, changes and answers in mail that arrived since the last time. Texts are fetched only when somebody
+   * opens a message, so what is missing is fetched here, a few in each pass. True when there is more to look at.
+   */
   async function mailbox(account) {
     await ledger.open();
-    const key = `planner:mail:${account.id}`, last = mark?.get(account.id) ?? (await db.meta(key)) ?? 0; mark ??= new Map();
-    const top = Number((await db.get('SELECT MAX(rowid) AS n FROM bodies'))?.n) || 0;
-    // Texts are stored in order; the few before the mark are looked at again in case one was still being written.
-    const rows = await db.all(`SELECT m.id, m.date FROM bodies b JOIN messages m ON m.id = b.message WHERE b.rowid > ? AND m.account = ? AND m.deleted = 0 AND m.folder NOT IN ('junk', 'trash') AND m.date > ? AND b.extra LIKE '%"ics":%' ORDER BY m.date`, [Math.max(0, last - 50), account.id, Date.now() - tuning.look]);
-    let failed = false;
-    for (const r of rows) try { await incoming(r.id); } catch (e) { failed = true; if (!(e instanceof MailError)) ctx.log('error', `planner: an invitation could not be applied: ${e?.stack || e}`); }
-    if (!failed) { mark.set(account.id, top); if (top !== last) await db.setMeta(key, top); }
+    const key = `planner:mail:${account.id}`, last = marks.get(account.id) ?? (await db.meta(key)) ?? 0, top = Number((await db.get('SELECT MAX(n) AS n FROM messages'))?.n) || 0;
+    if (top <= last) return false;
+    const rows = await db.all(`SELECT n, id FROM messages WHERE n > ? AND account = ? AND deleted = 0 AND folder NOT IN ('junk', 'trash', 'drafts', 'outbox', 'scheduled') AND date > ? AND json LIKE '%"hasInvite":true%' ORDER BY n`, [last, account.id, Date.now() - tuning.look]);
+    let mark = top, left = tuning.batch, away = false, done = 0;
+    for (const r of rows) {
+      if (await seenMail(r.id)) continue;
+      if (away || left <= 0) { mark = Math.min(mark, r.n - 1); break; }
+      left--;
+      try { await incoming(r.id, { load: true }); done++; } catch (e) {
+        if (!(e instanceof MailError)) ctx.log('error', `planner: an invitation could not be applied: ${e?.stack || e}`);
+        else if (['offline', 'timeout', 'busy', 'server', 'signin', 'auth', 'tls', 'cancelled'].includes(e.code)) mark = Math.min(mark, r.n - 1); // it is looked at again
+        away = ['offline', 'timeout', 'signin', 'auth', 'tls'].includes(e?.code);
+      }
+    }
+    marks.set(account.id, mark);
+    if (mark !== last) await db.setMeta(key, mark);
+    return left <= 0 && done > 0; // when nothing worked it waits for the next pass
   }
 
   // --- answering ----------------------------------------------------------------------------------------------------
@@ -251,7 +271,7 @@ export function createMeetings(ctx, ledger, books, hooks) {
     if (!m && !rowGiven) throw new MailError('notfound', message ? 'This message is no longer there.' : 'That event is no longer in the calendar.', { retry: false });
     let account = m && (await store.account(m.account)), uid = rowGiven?.json.uid || m?.invite?.uid, text = null;
     if (m) {
-      await incoming(m.id, { load: true }).catch((e) => { if (!(e instanceof MailError)) throw e; }); // changes to the event go in first
+      await incoming(m.id, { load: true, asked: true }).catch((e) => { if (!(e instanceof MailError)) throw e; }); // changes to the event go in first
       text = await textIn(m, { load: true }).catch((e) => { if (m.invite) return null; throw e; });
       const cal = text && parseIcs(text);
       if (cal) {
@@ -263,6 +283,8 @@ export function createMeetings(ctx, ledger, books, hooks) {
     }
     if (!uid) throw new MailError('invalid', 'This invitation has no event the app can read.', { retry: false });
     let places = await placesOf(uid);
+    const best = (p) => (p.rows[0].remote?.account === m?.account ? 0 : p.rows[0].remote ? 1 : 2);
+    places.sort((a, b) => best(a) - best(b));
     const holder = places.length ? (await homeOf(places[0].rows[0])).account : null;
     account ||= holder || (await accountFor(rowGiven.json));
     if (!account) throw new MailError('notfound', 'There is no account this answer could be sent from.', { retry: false });
@@ -318,7 +340,11 @@ export function createMeetings(ctx, ledger, books, hooks) {
     if (!account) throw new MailError('notfound', 'There is no account this could be sent from.', { retry: false });
     const who = await books.whoOf(account);
     if (json.organizer?.email && !isMe(who, json.organizer.email)) throw new MailError('invalid', 'Only the organiser can write to the guests of this meeting.', { retry: false });
-    const oneDay = kind === 'cancel' && !!sub;
+    const oneDay = kind === 'cancel' && !!sub, last = kind === 'request' && json.uid && (await db.get('SELECT raw FROM planner_invitations WHERE account = ? AND uid = ?', [`out:${account.id}`, json.uid]))?.raw;
+    const before = last && entriesOf(parseIcs(last), json.uid, who).get('');
+    if (before && changed('events', before, json).some((k) => ['start', 'end', 'allDay', 'repeat'].includes(k))) { // another time: everybody is asked again
+      await patchRows(await ledger.docsOf('events', series), (e) => ({ guests: (e.guests || []).map((g) => ({ ...g, status: 'waiting' })) }));
+    }
     await wish(oneDay ? id : series, oneDay ? 'request' : kind, { account: account.id, uid: json.uid || null, comment: oneLine(comment, 2000), title: json.title, event: { ...json, id: series } });
     hooks.soon?.();
     return { state: await settle(oneDay ? id : series) };
@@ -330,9 +356,10 @@ export function createMeetings(ctx, ledger, books, hooks) {
     try {
       const w = await ledger.wishOf(doc);
       if (!w || w.sending || w.ready) return;
-      if ((w.kind === 'cancel') !== removed) { if (removed || Date.now() - w.at > ledger.undoTime()) await strike(w); return; }
+      if ((w.kind === 'cancel') !== removed) { if (removed || Date.now() - w.at > undo()) await strike(w); return; }
       const raw = removed ? was : row?.raw;
       if (byServer || at.adapter.speaks?.(at.home, raw, w.kind)) { await strike(w); if (w.kind === 'reply') await noted(`r:${w.uid}:me`); return; }
+      if (idle && at.adapter.tells && w.at < row.at) { await strike(w); return; } // it went out with the change, whose answer got lost
       if (idle && w.kind === 'reply' && at.adapter.answer && row?.raw) { await at.adapter.answer(at.account, at.home, row, w); await strike(w); return; }
       const cal = raw && at.adapter.toIcs(raw, at.who);
       if (!cal) { await strike(w); return; }
@@ -363,11 +390,11 @@ export function createMeetings(ctx, ledger, books, hooks) {
       return Infinity;
     }
     if (w.ready) return post(w, account, parseIcs(w.ready), w.was && parseIcs(w.was));
-    const d = await ledger.docRow('events', w.doc.split('@')[0]) || await ledger.docRow('events', w.doc), row = d && !d.deleted ? d : null, now = Date.now();
+    const rows = await ledger.docsOf('events', w.doc.split('@')[0]), left = rows.filter((x) => !x.deleted), row = left.find((x) => x.id === w.doc) || left.find((x) => x.dirty) || left[0] || null, now = Date.now();
     if (w.kind === 'cancel') {
-      if (row) { if (now - w.at < ledger.undoTime() * 2) return w.at + ledger.undoTime() * 2; await strike(w); return Infinity; } // it is still there: Undo
-      if (d) return now + tuning.again; // the calendar is told first
-      if (now - w.at < ledger.undoTime()) return w.at + ledger.undoTime();
+      if (row) { if (now - w.at < undo() * 2) return w.at + undo() * 2; await strike(w); return Infinity; } // it is still there: Undo
+      if (rows.length) return now + tuning.again; // the calendar is told first
+      if (now - w.at < undo()) return w.at + undo();
       const item = await db.get("SELECT * FROM planner_items WHERE c = 'events' AND doc = ? AND raw IS NOT NULL ORDER BY at DESC LIMIT 1", [w.doc]), home = item && (await books.homeAt(account, item.home));
       const last = await db.get('SELECT raw FROM planner_invitations WHERE account = ? AND uid = ?', [`out:${account.id}`, w.uid || w.event?.uid || '']);
       const cal = home ? home.adapter.toIcs(item.raw, home.who) : last ? parseIcs(last.raw) : w.event?.uid ? newIcs(w.event, await books.whoOf(account)) : null;
@@ -401,7 +428,7 @@ export function createMeetings(ctx, ledger, books, hooks) {
     const note = w.comment ? `\n\n${w.comment}` : '', what = e.start ? about(e) : e.title || 'Meeting';
     if (w.kind === 'reply') {
       const c = eventsOf(cal).find((x) => uidOf(x) === uid), to = lower(addressOf(c && first(c, 'ORGANIZER'))), verb = { yes: 'accepted', no: 'declined', maybe: 'tentatively accepted' }[w.status];
-      if (isAddress(to) && !isMe(who, to)) list.push({ to: [{ name: param(first(c, 'ORGANIZER'), 'CN') || '', email: to }], subject: `${{ yes: 'Accepted', no: 'Declined', maybe: 'Tentative' }[w.status]}: ${e.title || 'Meeting'}`, text: `${who.name || who.email} has ${verb} this invitation.${note}\n\n${what}\n`, cal: replyIcs(cal, uid, w.status, w.comment, who, Date.now(), w.sub), method: 'REPLY', about: `Your answer to ${nameOf(e)}` });
+      if (isAddress(to) && !isMe(who, to)) list.push({ to: [{ name: param(first(c, 'ORGANIZER'), 'CN') || '', email: to }], subject: `${{ yes: 'Accepted', no: 'Declined', maybe: 'Tentative' }[w.status]}: ${e.title || 'Meeting'}`, text: `${who.name || who.email} has ${verb} this invitation.${note}\n\n${what}\n`, cal: replyIcs(cal, uid, w.status, w.comment, who, { sub: w.sub }), method: 'REPLY', about: `Your answer to ${nameOf(e)}` });
       else if (!isAddress(to)) say(`The invitation to ${nameOf(e)} does not say who sent it, so nobody could be told your answer.`);
     } else {
       const now = people(cal), last = (await db.get('SELECT raw FROM planner_invitations WHERE account = ? AND uid = ?', [`out:${account.id}`, uid]))?.raw, earlier = new Map([...people(before), ...people(last && parseIcs(last))]);
@@ -432,5 +459,5 @@ export function createMeetings(ctx, ledger, books, hooks) {
     } finally { active.delete(id); }
     return Infinity;
   }
-  return { methods: { invite, notifyGuests }, incoming, mailbox, told, run, complete, FIELDS };
+  return { methods: { invite, notifyGuests }, incoming, mailbox, told, run };
 }

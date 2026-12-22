@@ -5,6 +5,8 @@ import android.content.Context
 import android.os.Build
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.JavaScriptReplyProxy
@@ -64,7 +66,9 @@ class Shell(private val screen: MainActivity) {
                 (screen.getSystemService(Context.PRINT_SERVICE) as PrintManager).print(name, v.createPrintDocumentAdapter(name), PrintAttributes.Builder().build())
                 done(true)
             }
-            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest) = true
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+            /** A letter that is too much for the page must not take the app with it. */
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean { view.destroy(); paper = null; if (!once) done(false); once = true; return true }
         }
         v.loadDataWithBaseURL(null, "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">$html", "text/html", "utf-8", null)
     }

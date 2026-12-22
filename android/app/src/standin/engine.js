@@ -24,7 +24,7 @@ for (const name of ['resume', 'online', 'offline', 'open', 'compose', 'notificat
 
 (async () => {
   const hello = await ask('hello');
-  say(`hello ${JSON.stringify({ ...hello, services: Object.keys(hello.services) })}, hidden ${document.hidden}`);
+  say(`hello ${JSON.stringify({ ...hello, services: Object.keys(hello.services) })}, hidden ${globalThis.document?.hidden}`);
   if (hello.background) return;
   await check('timers', async () => { const t = performance.now(); for (let i = 0; i < 20; i++) await new Promise((r) => { setTimeout(r, 10); }); return `20 x 10 ms took ${Math.round(performance.now() - t)}`; });
   await check('database', async () => {
@@ -45,7 +45,7 @@ for (const name of ['resume', 'online', 'offline', 'open', 'compose', 'notificat
     await ask('file-remove', 'probe');
     return got.length === all.length && got.every((x, i) => x === all[i]) ? '3 MB there and back' : `WRONG, ${got.length} bytes`;
   });
-  for (const [what, url] of [['web', 'https://example.com/'], ['another page', 'https://ui.aerogram.localhost/index.html']]) await check(`page reaches ${what}`, async () => fetch(url).then(() => 'YES, THIS IS WRONG', () => 'no, as it should be'));
+  if (globalThis.document) for (const [what, url] of [['web', 'https://example.com/'], ['another page', 'https://ui.aerogram.localhost/index.html']]) await check(`page reaches ${what}`, async () => fetch(url).then(() => 'YES, THIS IS WRONG', () => 'no, as it should be'));
   const c = hello.services.check;
   if (c) {
     await check('certificate', async () => { const { socket } = await ask('connect', { host: c.host, port: c.port, tls: true }); const text = await new Promise((ok) => { frames.set(socket, (kind, b) => ok(new TextDecoder().decode(b))); }); tell('destroy', socket); return text.slice(0, 40).trim(); });

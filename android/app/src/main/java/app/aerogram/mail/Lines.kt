@@ -12,6 +12,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -44,24 +45,50 @@ class Window(private val limit: Long = LIMIT) {
     }
 }
 
+/** The way to a server: a connection, and TLS that always checks the certificate against the phone's own list and against the host name. */
+class Reach(private val tls: () -> SSLSocketFactory, private val names: HostnameVerifier, private val connectTime: Int = 20_000, private val handshakeTime: Int = 20_000) {
+    fun dial(host: String, port: Int): Socket {
+        if (port !in 1..65535) throw LineTrouble("ECONNREFUSED")
+        val places = InetAddress.getAllByName(host)
+        var last: Throwable? = null
+        // A phone often has an IPv6 address that leads nowhere: do not spend the whole time on the first one.
+        for ((i, place) in places.take(4).withIndex()) {
+            val s = Socket()
+            try { s.connect(InetSocketAddress(place, port), if (i < places.size - 1) connectTime / 3 else connectTime); s.tcpNoDelay = true; s.keepAlive = true; return s } catch (e: Throwable) { quietly { s.close() }; if (last == null || e !is java.net.NoRouteToHostException) last = e }
+        }
+        throw last ?: java.net.UnknownHostException()
+    }
+
+    fun secure(plain: Socket, name: String, port: Int): SSLSocket {
+        val s = tls().createSocket(plain, name, port, true) as SSLSocket
+        s.enabledProtocols = s.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
+        s.sslParameters = s.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+        s.soTimeout = handshakeTime
+        s.startHandshake()
+        if (!names.verify(name, s.session)) throw SSLPeerUnverifiedException("subjectAltName") // the check above does this already; never rely on one alone
+        s.soTimeout = 0
+        return s
+    }
+    companion object { fun normal(app: App) = Reach({ SSLContext.getDefault().socketFactory }, app.http.hostnameVerifier) }
+}
+
 /**
  * The sockets of the engine. Each has one thread that reads and one that writes, so what belongs to one socket keeps its order.
- * TLS always checks the certificate against the phone's own list and against the host name.
  */
 class Lines(
     private val out: Out, private val threads: ExecutorService, private val numbers: () -> Int,
-    private val tls: () -> SSLSocketFactory, private val names: HostnameVerifier, private val online: () -> Boolean = { true },
-    private val connectTime: Int = 20_000, private val handshakeTime: Int = 20_000,
+    tls: () -> SSLSocketFactory, names: HostnameVerifier, private val online: () -> Boolean = { true }, connectTime: Int = 20_000, handshakeTime: Int = 20_000,
 ) {
     private val lines = ConcurrentHashMap<Int, Line>()
     @Volatile private var round = 0
+    private val reach = Reach(tls, names, connectTime, handshakeTime)
 
     /** Connects, then `ready(n)` answers the engine before the first byte is read. Throws LineTrouble. Blocks. */
     fun connect(host: String, port: Int, secure: Boolean, servername: String?, ready: (Int) -> Unit) {
         val mine = round
-        val plain = try { dial(host, port) } catch (e: Throwable) { throw lineTrouble(e, online()) }
+        val plain = try { reach.dial(host, port) } catch (e: Throwable) { throw lineTrouble(e, online()) }
         val name = servername?.takeIf { it.isNotBlank() } ?: host
-        val socket = if (!secure) plain else try { secure(plain, name, port) } catch (e: Throwable) { quietly { plain.close() }; throw lineTrouble(e, handshake = true) }
+        val socket = if (!secure) plain else try { reach.secure(plain, name, port) } catch (e: Throwable) { quietly { plain.close() }; throw lineTrouble(e, handshake = true) }
         if (mine != round) { quietly { socket.close() }; throw LineTrouble("ECONNRESET") } // the page that asked is gone
         val line = Line(numbers(), socket, port)
         lines[line.n] = line
@@ -77,29 +104,6 @@ class Lines(
     fun seen(n: Int, bytes: Long) { lines[n]?.window?.seen(bytes) }
     fun closeAll() { round++; lines.values.toList().forEach { it.close() } }
     val count get() = lines.size
-
-    private fun dial(host: String, port: Int): Socket {
-        if (port !in 1..65535) throw LineTrouble("ECONNREFUSED")
-        val places = InetAddress.getAllByName(host)
-        var last: Throwable? = null
-        // A phone often has an IPv6 address that leads nowhere: do not spend the whole time on the first one.
-        for ((i, place) in places.take(4).withIndex()) {
-            val s = Socket()
-            try { s.connect(InetSocketAddress(place, port), if (i < places.size - 1) connectTime / 3 else connectTime); s.tcpNoDelay = true; s.keepAlive = true; return s } catch (e: Throwable) { quietly { s.close() }; if (last == null || e !is java.net.NoRouteToHostException) last = e }
-        }
-        throw last ?: java.net.UnknownHostException()
-    }
-
-    private fun secure(plain: Socket, name: String, port: Int): SSLSocket {
-        val s = tls().createSocket(plain, name, port, true) as SSLSocket
-        s.enabledProtocols = s.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
-        s.sslParameters = s.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
-        s.soTimeout = handshakeTime
-        s.startHandshake()
-        if (!names.verify(name, s.session)) throw SSLPeerUnverifiedException("subjectAltName") // the check above does this already; never rely on one alone
-        s.soTimeout = 0
-        return s
-    }
 
     private class Upgrade(val name: String, val done: (LineTrouble?) -> Unit)
     private object End
@@ -146,7 +150,7 @@ class Lines(
                         while (input.available() > 0) { val got = input.read(buffer); if (got > 0) pass(buffer, got) else break }
                         wanted = null
                         try {
-                            val s = secure(socket, u.name, port)
+                            val s = reach.secure(socket, u.name, port)
                             socket = s; input = s.inputStream; output = s.outputStream
                         } catch (e: Throwable) { close(); u.done(lineTrouble(e, handshake = true)); return }
                         u.done(null)

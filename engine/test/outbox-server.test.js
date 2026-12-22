@@ -160,6 +160,27 @@ story('a draft: one copy on the server, opened and finished on another device', 
   assert.deepEqual([a.errors, b.errors, (await accepted('Plan')).length], [[], [], 1]);
 });
 
+story('a planned message whose draft is deleted on another device still goes out, once', async () => {
+  let a = await app();
+  const alice = await mailbox(ALICE);
+  await a.write('Planned', { folder: 'drafts', sendAt: null });
+  await a.saved('Planned');
+  const at = Date.now() + 4000;
+  await a.set('Planned', { folder: 'scheduled', sendAt: at });
+  const { dir } = a; await a.stop(true);
+  a = await app({ dir }); await a.stop(true); // so that the app knows what is in the folder
+  const [old] = await alice.all('Drafts', 'Planned');
+  await alice.inside('Drafts', () => alice.messageDelete(String(old.uid), { uid: true }));
+  a = await app({ dir });
+  await a.call('sync', {});
+  await until(async () => !(await alice.all('Drafts', 'Planned')).length && Date.now() > at - 1000, 'the moment before');
+  assert.equal((await accepted('Planned')).length, 0, 'not before its time');
+  await a.filed('Planned');
+  assert.match((await a.call('body', { id: 'Planned' })).html, /Hello from Planned/);
+  assert.deepEqual([(await accepted('Planned')).length, (await alice.all('Sent', 'Planned')).length, (await a.find('Planned')).length], [1, 1, 1]);
+  assert.deepEqual(a.errors, []);
+});
+
 story('refusals: later, never, too large, wrong sender, one of two', async () => {
   const a = await app(), alice = await mailbox(ALICE);
   await refuseNext('451 Try later');

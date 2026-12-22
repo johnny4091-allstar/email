@@ -34,7 +34,7 @@ Kotlin answers in any order, but what it posts about one socket or transfer keep
 | `redirect-for` | `provider` | |
 | `google-token` | `{ email, scopes, ask, refused }` | `{ accessToken, email, expires }`; `refused` is a token Google did not accept, it is forgotten first. Without `email` and with `ask` the phone shows its account chooser |
 | `resolve` | `name, type` | records in the form of Node's `dns.resolve` |
-| `notify`, `dismiss`, `badge`, `browse`, `log` | as in the host interface; a `notify` with `account` and `message` is new mail of this account, unless its id begins with `send-` (a problem with sending) | no answer |
+| `notify`, `dismiss`, `badge`, `browse`, `log` | as in the host interface; a `notify` with `account` and `message` is new mail of this account, unless its id begins with `send-` (a problem with sending); with `event` it is a reminder | no answer |
 | `alarm` | `at` (ms) or `null` | wake the engine at this time, for scheduled mail, snoozes and reminders |
 | `ui` | `text, page` | hand this message to the interface; `page` is the number from `ui-open`, Kotlin drops a message for an earlier page (its request numbers start again from 1) |
 | `done` | | nothing is left to do: once after `run` (also when two came close together, and when something failed) and once after `stop` |
@@ -75,14 +75,16 @@ STARTTLS: the thread that reads the plain socket must have stopped before the ha
 - Never two engines at once: one process-wide holder owns the engine WebView and the database.
 - `open`, `compose` and `signed-in` wait in Kotlin until the interface has sent its first text, so none is lost at a cold start.
 - When the engine page dies by itself, Kotlin loads a new one and then loads the interface again (a new `ui-open`).
-- Kotlin reads (never writes) `accounts` (`id`, `json`) and `messages` (`folder`, `unread`, `date`, `json`, `deleted`) for the widget, the names of the notification channels and to skip a background run without accounts.
+- Kotlin reads (never writes) `accounts` (`id`, `pos`, `json`) and `messages` (`id`, `account`, `folder`, `unread`, `date`, `json`, `deleted`, `snoozed`) for the widget, the names of the notification channels and to skip a background run without accounts.
+  For the look without the page (below) also `accounts.private` (`auth`, `user`, `imap`), `folders` (`account`, `role`, `uidnext`), the setting `notifications` in `meta`, and the secret `<account>/password`.
 
 ## When the background page does not start
 
 Android does not document that a WebView works from WorkManager without an activity. It is the normal way here, but new mail must not depend on it alone:
 
-- If the engine has not sent `hello` 25 seconds after its page was loaded in a background run, or its renderer dies twice, Kotlin gives up on the page for this run and remembers it in its log.
-- It then asks each mailbox itself, without the engine and without the database being written: one connection, `STATUS INBOX (UIDNEXT UNSEEN)` for accounts with a stored password. When there is something newer than the last time it says only "New mail in <account>", which opens the app. Accounts that sign in with a token are left out, because only the engine may renew tokens.
+- If the engine has not sent `hello` 25 seconds after its page was loaded in a background run, or its page dies twice (after the first time it gets a new one and the same events), Kotlin gives up on the page for this run and remembers it in its log.
+- It then asks each mailbox itself, without the engine and without the database being written: one connection, `STATUS INBOX (UIDNEXT UNSEEN)` for accounts with a stored password. When there is something newer than the last time it says only "New mail in <account>", which opens the app. Accounts that sign in with a token are left out, because only the engine may renew tokens, and so are accounts whose notifications are off.
+  A login the server refused is not tried again until the app was open, so a changed password cannot lock the mailbox. The hint goes away when the app opens or the engine has done a whole run.
 - After three such runs in a row the interface is told once (`get()` answers `background: 'blocked'`), so the person knows that mail arrives when the app is opened.
 
 ## The interface and its shell

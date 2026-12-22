@@ -22,7 +22,9 @@ export function createSync(ctx) {
   const change = (ops) => (ops.length ? ctx.lock('commit', () => ctx.change(ops, { from: 'server' })) : []);
   const keeper = (id) => { if (!keepers.has(id)) keepers.set(id, new Keeper(ctx, kit, id)); return keepers.get(id); };
   const lineOf = (id) => keeper(id).line, book = createBook(db), shared = { book, change, lineOf };
-  const pull = createPull(ctx, shared), folders = createFolders(ctx, shared), push = createPush(ctx, { ...shared, pull, folders });
+  /** This account holds a copy of a message that belongs to another one. */
+  const leaving = (id, message) => { const k = keeper(id); k.state.leaving.add(message); k.kick('push', 500); };
+  const pull = createPull(ctx, shared), folders = createFolders(ctx, shared), push = createPush(ctx, { ...shared, pull, folders, leaving });
   const kit = { book, pull, folders, push }, reader = createReader(ctx, { ...shared, pull, push, refresh: (id) => keeper(id).pass() });
 
   function wake(id) {
@@ -66,7 +68,7 @@ export function createSync(ctx) {
         if (op.c === 'messages') {
           const from = before?.account, to = after?.account ?? from;
           if (before && after && from === to && SHARED.every((k) => same(before[k], after[k]))) continue;
-          if (from && from !== to && (await is(from))) { const k = keeper(from); k.state.leaving.add(after.id); k.kick('push', 500); }
+          if (from && from !== to && (await is(from))) leaving(from, after.id);
           if (to && (await is(to))) keeper(to).kick('push', 500);
         } else if (op.c === 'accounts' && before && after && !same(before.folders, after.folders) && (await is(after.id))) {
           const { back } = await folders.onCommit(before, after), k = keeper(after.id);

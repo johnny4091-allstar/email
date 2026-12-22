@@ -23,7 +23,7 @@
   .cal .cbar .seg button { padding: 0 9px; }
 }
 /* the switch gets its own line before the month loses its name */
-@media (min-width: 640px) and (max-width: 719px) {
+@media (min-width: 640px) and (max-width: 759px) {
   .cal .cbar { flex-wrap: wrap; }
   .cal .cbar h1 { flex: 1; }
   .cal .cbar .seg { order: 9; flex: 1 0 100%; margin: 0; }

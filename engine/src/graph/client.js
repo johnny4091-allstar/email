@@ -7,6 +7,11 @@ const BASE = 'https://graph.microsoft.com/v1.0', PER_MAILBOX = 4, BATCH = 20;
 /** Waiting times in milliseconds. Tests shorten them. */
 export const tuning = { backoff: [1000, 4000, 12000], longest: 45000, answer: 45000, transfer: 300000 };
 export const IMMUTABLE = 'IdType="ImmutableId"';
+/**
+ * Does this error say nothing about the request itself? A wish of the person is taken back only after a real refusal,
+ * not because the app is closing, a hotel's network shows its own certificate, or somebody has to sign in again.
+ */
+export const temporary = (e) => !(e instanceof MailError) || e.retry || ['signin', 'auth', 'tls', 'cancelled', 'offline', 'timeout', 'busy'].includes(e.code);
 
 const lines = new WeakMap(); // ctx -> Map(account id -> client)
 /** The shared line of an account. */

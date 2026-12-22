@@ -1,7 +1,7 @@
 // Writing mail: the docked compose windows and the editor they share with inline replies.
 import { useReducer } from '../../vendor/preact-htm.js';
 import { html, cx, useState, useEffect, useLayoutEffect, useRef, useMemo, useMedia, PHONE, Icon, IconBtn, Btn, Avatar, ProviderMark, Field, DialogHead, openMenu, openPopover, openDialog, confirmDialog, promptDialog, toast, fmtSize, fileIcon } from '../lib/ui.js';
-import { state, ui, setUI, useApp, transact, uid, byId, accountOf } from '../store.js';
+import { state, ui, setUI, useApp, transact, uid, byId, accountOf, isSaved } from '../store.js';
 import { patchComposer, saveDraft, closeCompose, sendCompose, signatureHtml, quoteHtml, replyPeople, untouched } from '../actions.js';
 import { knownPeople } from '../select.js';
 import { cleanHtml, holdRemote } from '../lib/mailbody.js';
@@ -660,7 +660,7 @@ function Editor({ id, active = true, hidden }) {
   const who = (field) => ({ id, field, draft: d, api, error: error?.field === field && error.message, onEdit: edit });
   // Cc and Bcc stay once they have been shown, so removing the last name does not take the field away.
   const shown = seen.current, cc = (shown.cc ||= d.cc.length > 0 || !!extra.cc), bcc = (shown.bcc ||= d.bcc.length > 0 || !!extra.bcc);
-  const saved = !waiting.has(id) && byId('messages', d.id)?.folder === 'drafts';
+  const saved = !waiting.has(id) && isSaved() && byId('messages', d.id)?.folder === 'drafts';
   const from = html`<button type="button" class="cz-from" aria-label=${`Send from ${acc.email}`} aria-haspopup="menu" title="Send from" onClick=${accountMenu}><${ProviderMark} account=${acc} size=${20} /><span class="clip">${acc.email}</span><${Icon} n="chevron-down" size=${15} /></button>`;
   const [kindLabel, kindIcon] = KINDS[d.kind] || KINDS.reply;
 

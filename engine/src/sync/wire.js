@@ -89,7 +89,7 @@ export async function copy(client, uids, path) {
 }
 /** Upload. Returns the new UID, or null when the server does not say. */
 export async function append(client, path, raw, flags, date) {
-  const r = await sure(client, () => client.append(path, raw, flags, date));
+  const r = await sure(client, () => client.append(path, raw, flags, date)).catch((e) => { throw e?.serverResponseCode === 'APPENDLIMIT' ? new Refused('TOOBIG') : e; }); // the library compares the size itself
   return r.uid || null;
 }
 
@@ -106,7 +106,8 @@ export async function source(client, uid, { piece = 4 * 1048576, limit = 200 * 1
   let at = 0;
   while (at <= limit) {
     const m = await sure(client, async () => (await client.fetchOne(String(uid), { uid: true, source: { start: at, maxLength: piece } }, { uid: true })) || { source: null });
-    if (!m.source) return at ? { ...head, raw: join(parts, at) } : null;
+    if (!m.source && at < head.size) return null; // deleted while we were reading: half a message must never pass for a whole one
+    if (!m.source) return { ...head, raw: join(parts, at) };
     if (m.source.length) parts.push(m.source);
     at += m.source.length;
     if (m.source.length < piece) return { ...head, raw: join(parts, at) };

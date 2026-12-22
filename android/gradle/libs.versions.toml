@@ -1,6 +1,7 @@
-# Checked on 22 December 2026 against Google's Maven repository and Maven Central: the newest stable version of each.
+# Checked on 22 December 2026 against Google's Maven repository and Maven Central. Everything is the newest stable version, except the
+# Android Gradle plugin: Kotlin 2.5.0 names 9.4.1 as the newest one it fully supports (9.5.3 exists and builds this app too).
 [versions]
-agp = "9.5.3"
+agp = "9.4.1"
 kotlin = "2.5.0"
 core = "1.20.0"
 activity = "1.13.1"

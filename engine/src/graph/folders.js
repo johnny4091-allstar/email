@@ -6,6 +6,7 @@
 import { MailError, newId, same } from '../util.js';
 import { chunks } from '../db.js';
 import { createBook, cleanName, GRACE } from '../sync/folders.js';
+import { temporary } from './client.js';
 import { writer } from './places.js';
 
 const ROLE = { inbox: 'inbox', drafts: 'drafts', sentitems: 'sent', archive: 'archive', junkemail: 'junk', deleteditems: 'trash' };
@@ -17,7 +18,7 @@ const FIELDS = '$select=id,displayName,parentFolderId,childFolderCount,totalItem
 const NEW = 5000; // the interface may have sent its list before it heard of a folder this new
 const enc = encodeURIComponent;
 export const folderUrl = (row) => `/me/mailFolders/${enc(row.path)}`;
-const plain = (e) => e instanceof MailError && !e.retry && e.code !== 'signin';
+const plain = (e) => !temporary(e);
 const exists = (e) => e.detail?.status === 409 || (e.detail?.codes || []).includes('ErrorFolderExists');
 
 export function createFolders(ctx, { graph }) {

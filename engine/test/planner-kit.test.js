@@ -12,6 +12,7 @@ import { createStore } from '../src/store.js';
 import { keyedLock, MailError } from '../src/util.js';
 import { createPlanner } from '../src/planner/index.js';
 
+process.env.TZ ||= 'Europe/Berlin'; // a zone with summer time finds more mistakes than UTC
 export const PASS = 'app-password-1', HOUR = 36e5, DAY = 864e5, MIN = 6e4;
 export const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** Tomorrow at an hour, or later. */
@@ -30,7 +31,7 @@ export async function device({ accounts = [], http, dir = mkdtempSync(join(tmpdi
   const host = nodeHost({ dir, services, shell: { log: (l, t) => logs.push(`${l} ${t}`), notify: async (n) => { notes.push(n); }, online: () => state.online } });
   if (http) { const own = host.http; host.http = (url, o = {}) => http(url, o, own); }
   const plain = host.http;
-  host.http = (url, o) => { if (!state.online) throw new MailError('offline', 'No connection.'); return plain(url, o); };
+  host.http = async (url, o) => { if (!state.online) throw new MailError('offline', 'No connection.'); return plain(url, o); };
   const db = await openDb(host), emit = (e, d) => { events.push([e, structuredClone(d)]); }, store = createStore({ db, emit }), lock = keyedLock();
   await store.firstRun();
   const parts = {
@@ -47,7 +48,7 @@ export async function device({ accounts = [], http, dir = mkdtempSync(join(tmpdi
     add: (c, item) => d.ui({ kind: 'add', c, item }), set: (c, id, patch) => d.ui({ kind: 'set', c, id, patch }), remove: (c, id) => d.ui({ kind: 'remove', c, id }),
     async sync(reason = 'asked') { for (const a of await store.accounts()) await planner.syncAccount(a, { reason }); },
     list: (c) => store.docs(c),
-    async one(c, test) { const l = (await store.docs(c)).filter(typeof test === 'string' ? (x) => (x.name ?? x.title) === test : test); if (l.length !== 1) throw new Error(`${l.length} found for ${test}: ${JSON.stringify((await store.docs(c)).map((x) => x.name ?? x.title))}`); return l[0]; },
+    async one(c, test) { const l = (await store.docs(c)).filter(typeof test === 'string' ? (x) => (x.name ?? x.title) === test : test); if (l.length !== 1) throw new Error(`${l.length} found for ${test}: ${JSON.stringify((await store.docs(c)).map((x) => x.name ?? x.title)).slice(0, 300)}`); return l[0]; },
     calendar: async (name) => d.one('calendars', (x) => (name ? x.name === name : !!x.account)),
     dirty: async () => (await db.all('SELECT c, id, json, deleted FROM docs WHERE dirty = 1')),
     toasts: () => events.filter(([e]) => e === 'toast').map(([, x]) => x.text),

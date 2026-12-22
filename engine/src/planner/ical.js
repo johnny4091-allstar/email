@@ -337,7 +337,7 @@ export function applyRequest(stored, request, uid, who) {
     for (const name of PERSONAL) if (first(was, name)) put(n, name, ...every(was, name));
     n.blocks = [...n.blocks.filter((x) => x.name !== 'VALARM'), ...was.blocks.filter((x) => x.name === 'VALARM').map(copy)];
     const mine = every(was, 'ATTENDEE').find((p) => who.own.has(lower(addressOf(p)))), status = STATUS[(param(mine, 'PARTSTAT') || '').toUpperCase()];
-    if (same && status && every(n, 'ATTENDEE').some((p) => who.own.has(lower(addressOf(p))))) setAnswer(n, status, who);
+    if (status && every(n, 'ATTENDEE').some((p) => who.own.has(lower(addressOf(p))))) setAnswer(n, same ? status : 'waiting', who);
     return n;
   });
   const replaced = new Set(next.map((c) => key(c, newZones)));
@@ -387,8 +387,12 @@ export const speaker = (cal, method) => { const c = eventsOf(cal)[0]; return c ?
 const zonesOf = (cal) => cal.blocks.filter((b) => b.name === 'VTIMEZONE');
 const envelope = (method, cal, events) => block('VCALENDAR', [prop('PRODID', PRODID), prop('VERSION', '2.0'), prop('CALSCALE', 'GREGORIAN'), prop('METHOD', method)], [...zonesOf(cal), ...events]);
 /** The answer to an invitation, for its organiser. */
-export function replyIcs(cal, uid, status, comment, who, now = Date.now()) {
-  const comps = eventsOf(cal).filter((c) => uidOf(c) === uid);
+export function replyIcs(cal, uid, status, comment, who, { sub = '', now = Date.now() } = {}) {
+  let comps = eventsOf(cal).filter((c) => uidOf(c) === uid);
+  if (sub) { // the answer for one day of a series
+    const zones = zonesIn(cal), top = comps.find((c) => !first(c, 'RECURRENCE-ID')), like = top && readTime(first(top, 'DTSTART'), zones), day = comps.filter((c) => { const t = first(c, 'RECURRENCE-ID') && readTime(first(c, 'RECURRENCE-ID'), zones); return t && wallIn(t, like || t) === ridOf(sub); });
+    if (day.length) comps = day;
+  }
   return envelope('REPLY', cal, comps.map((c) => {
     const n = block(COMPONENT, ['UID', 'RECURRENCE-ID', 'DTSTART', 'DTEND', 'DURATION', 'SUMMARY', 'LOCATION', 'ORGANIZER', 'SEQUENCE'].flatMap((k) => every(c, k)));
     const me = every(c, 'ATTENDEE').find((p) => who.own.has(lower(addressOf(p)))) || every(c, 'ATTENDEE').find((p) => isMe(who, addressOf(p)));

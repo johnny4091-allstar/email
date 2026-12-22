@@ -29,13 +29,15 @@ object Pages {
         "png" to "image/png", "jpg" to "image/jpeg", "webp" to "image/webp", "gif" to "image/gif", "woff2" to "font/woff2", "woff" to "font/woff", "ttf" to "font/ttf", "wasm" to "application/wasm", "txt" to "text/plain",
     )
     /** On top of the policy inside the page. */
-    private val HEADERS = mapOf("X-Content-Type-Options" to "nosniff", "Cache-Control" to "no-store", "Referrer-Policy" to "no-referrer", "Content-Security-Policy" to "connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'")
+    private val HEADERS = mapOf("X-Content-Type-Options" to "nosniff", "Cache-Control" to "no-store", "Referrer-Policy" to "no-referrer", "Content-Security-Policy" to "connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
 
+    private const val OLDEST = 123 // the first with light-dark(), which gives the interface its colours
     /** What is wrong with this phone's WebView, in words, or null. */
     fun problem(context: Context): String? {
         val have = runCatching { WebViewCompat.getCurrentWebViewPackage(context) }.getOrNull() ?: return "Aerogram needs \"Android System WebView\". It is switched off or missing on this phone."
         val needs = listOf(WebViewFeature.WEB_MESSAGE_LISTENER, WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER, WebViewFeature.DOCUMENT_START_SCRIPT)
-        return if (needs.all { WebViewFeature.isFeatureSupported(it) }) null else "\"Android System WebView\" on this phone is too old (${have.versionName}). Please update it, then open Aerogram again."
+        val chromium = runCatching { Regex("Chrome/(\\d+)").find(WebSettings.getDefaultUserAgent(context))?.groupValues?.get(1)?.toInt() }.getOrNull() ?: 0
+        return if (chromium >= OLDEST && needs.all { WebViewFeature.isFeatureSupported(it) }) null else "\"Android System WebView\" on this phone is too old (${have.versionName}). Please update it, then open Aerogram again."
     }
 
     private var closed = false
@@ -56,7 +58,7 @@ object Pages {
     @SuppressLint("SetJavaScriptEnabled") // our own pages, and nothing but them
     fun set(view: WebView, origin: String, folder: String, profile: String, client: Client.() -> Unit = {}) {
         // A profile of its own also means a process of its own: the page that shows mail and the engine share nothing.
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) quietly { ProfileStore.getInstance().getOrCreateProfile(profile); WebViewCompat.setProfile(view, profile) }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) quietly { ProfileStore.getInstance().getOrCreateProfile(profile).cookieManager.setAcceptCookie(false); WebViewCompat.setProfile(view, profile) }
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true

@@ -2,8 +2,9 @@
 // Nothing is remembered as "to do": the database is asked what differs, that is sent, and what Graph confirmed is written
 // down. So this can be cut off anywhere and simply be done again.
 import { MailError } from '../util.js';
+import { temporary } from './client.js';
 import { messageUrl } from './entry.js';
-import { discardSql, dropPlace, elsewhere, gidOf, placed, purge, putPlaces, writer } from './places.js';
+import { discardSql, dropPlace, elsewhere, erasedSql, erasingSql, erasures, gidOf, placed, purge, putPlaces, writer } from './places.js';
 import { uploading } from './pull.js';
 
 const STEP = 40, TRIES = 3, MINUTE = 60000;
@@ -33,7 +34,7 @@ export function createPush(ctx, { graph, folders, pull, upload }) {
         list.forEach((r, i) => {
           const { error } = got[i];
           if (!error) { fine.push([r, got[i].data]); return; }
-          if (error.code === 'notfound') lost.push(gidOf(r, account.id)); else if (error.retry || error.code === 'signin') stopped ||= error; else unsure.push(r);
+          if (error.code === 'notfound') lost.push(gidOf(r, account.id)); else if (temporary(error)) stopped ||= error; else unsure.push(r);
         });
         return fine;
       };
@@ -70,12 +71,12 @@ export function createPush(ctx, { graph, folders, pull, upload }) {
 
       const away = stopped ? [] : (await placed(db, account.id, `m.deleted = 1 AND m.dirty = 1 AND m.wait <= ? AND m.id IN (${due.map(() => '?').join(', ') || 'NULL'})`, [Date.now(), ...due.map((r) => r.id)])).filter((r) => r.account === account.id);
       if (away.length) {
+        await db.run(...away.map((r) => erasingSql(account.id, r.id, gidOf(r, account.id))));
         const done = await upload.erase(account, away.map((r) => gidOf(r, account.id)));
         for (const r of away) {
           if (!done.has(gidOf(r, account.id))) { unsure.push(r); continue; }
           await folders.recount(account.id, r.place, { total: -1, unseen: r.srv.unread ? -1 : 0 });
-          // Undo at the very last moment: the server's copy is gone, but the message is wanted. It is uploaded again.
-          if (!(await purge(db, r.id))) { await db.run(dropPlace(account.id, r.id)); await change([set(r.id, {}, null)]); }
+          if (await purge(db, r.id)) await db.run(erasedSql(r.id)); // else Undo came at the very last moment, see undone()
         }
       }
     });
@@ -93,6 +94,30 @@ export function createPush(ctx, { graph, folders, pull, upload }) {
     return last;
   }
 
+  /** The person wants a message back that we have just deleted at the server, or tried to. */
+  async function undone(account) {
+    const g = graph(account.id);
+    for (const { message, gid } of await erasures(db, account.id)) {
+      const r = await store.row(message);
+      if (r?.deleted) continue;
+      if (r && r.account === account.id && gidOf(r, account.id) === gid) {
+        let now = null;
+        try { now = await g.get(`${messageUrl(gid)}?$select=id,parentFolderId`); } catch (e) { if (e.code !== 'notfound') throw e; }
+        let row = now && (await folders.byPath(account.id, now.parentFolderId));
+        if (now && !row) { // Exchange keeps deleted mail in a hidden folder for some days: take it back from there
+          const home = await folders.target(account, r.json.folder);
+          try { if (home) { await g.post(`${messageUrl(gid)}/move`, { destinationId: home.path }); row = home; } } catch (e) { if (temporary(e)) throw e; }
+        }
+        await pull.alone(account.id, async () => {
+          if (row) { await db.run(...(await putPlaces(db, account.id, row.id, [[gid, message]]))); await change([set(message, {}, { folder: row.ui })]); return; }
+          await db.run(dropPlace(account.id, message)); // it is uploaded again
+          await change([set(message, {}, null)]);
+        });
+      }
+      await db.run(erasedSql(message));
+    }
+  }
+
   /** Mail that has no copy at the server: one that Undo brought back after it was deleted, or that never left this device. */
   async function orphans(account) {
     const free = 'NOT EXISTS (SELECT 1 FROM places p WHERE p.message = m.id)';
@@ -104,7 +129,10 @@ export function createPush(ctx, { graph, folders, pull, upload }) {
       try {
         const made = body && (await ctx.parts.content.compose(id, { draft: true, msgid: m.msgid, date: m.date }));
         if (made && (await upload.append(account, m.folder, made.copy || made.raw, { flags: flagsFor(m), date: m.date, message: id }))) continue;
-      } catch (e) { if (e.retry || e.code === 'signin') throw e; }
+      } catch (e) {
+        if (temporary(e) && e instanceof MailError) throw e;
+        if (!(e instanceof MailError)) ctx.log('error', `graph: a message could not be put together again: ${e?.name}`);
+      }
       await change([set(id, { local: true })]); // better only here than nowhere
     }
   }
@@ -133,8 +161,8 @@ export function createPush(ctx, { graph, folders, pull, upload }) {
         await takeAway(account, id, gid);
         st.leaving.delete(id);
       } catch (e) {
-        if (!(e instanceof MailError)) throw e;
-        if (e.retry || e.code === 'signin') { st.skip.set(id, Date.now() + MINUTE); continue; } // one of the two cannot be reached now
+        if (!(e instanceof MailError) || e.code === 'cancelled') throw e;
+        if (temporary(e)) { st.skip.set(id, Date.now() + MINUTE); continue; } // one of the two cannot be reached now
         await still(async (put) => { const now = await store.row(id); if (now && !now.deleted && now.account === here.account) await put([set(id, { account: account.id, folder: place.ui }, { folder: place.ui })]); });
         note(st, `A message could not be moved to ${target.name || target.email || 'the other account'}: ${e.message}`);
         st.leaving.delete(id);
@@ -165,6 +193,7 @@ export function createPush(ctx, { graph, folders, pull, upload }) {
       try {
         for (const text of await folders.push(account)) note(st, text);
         for (let after = 0; after !== null;) after = await step(account, st, after);
+        await undone(account);
         await orphans(account);
         await upload.clearDiscards(account);
         await leave(account, st);

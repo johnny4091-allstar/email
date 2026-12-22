@@ -41,11 +41,11 @@ story('a draft goes to the server after a quiet moment, and there is one copy of
   assert.equal(uploads, 2, 'nothing changed, so nothing was sent');
 });
 story('somebody who does not stop typing is saved all the same', async (e) => {
-  let uploads = 0;
+  let uploads = 0; const from = Date.now();
   e.state.append = () => { uploads++; };
   await draft(e, 'd1');
   for (let i = 0; i < 30; i++) { await e.set('d1', { html: `<p>${i}</p>` }); await sleep(25); }
-  assert.ok(uploads >= 1 && uploads <= 4, String(uploads));
+  assert.ok(uploads >= 1 && uploads <= 1 + Math.ceil((Date.now() - from) / 250), String(uploads)); // a busy computer takes longer for the thirty changes
 });
 story('what is written while a version is on its way is not forgotten', async (e) => {
   let go, uploads = 0;

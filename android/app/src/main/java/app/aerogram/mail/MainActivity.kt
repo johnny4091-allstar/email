@@ -128,7 +128,7 @@ class MainActivity : ComponentActivity(), Face {
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) came(intent)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); came(intent) }
-    override fun onStart() { super.onStart(); shown = true; view?.onResume(); app.engine.tell("resume") }
+    override fun onStart() { super.onStart(); shown = true; view?.onResume(); app.fresh("resume") }
     override fun onResume() { super.onResume(); app.signIn.resumed(); Peek.over(app); shell?.event("settings", null); limits() }
     override fun onPause() { super.onPause(); app.signIn.paused(); shell?.event("leaving", null) }
     override fun onStop() { super.onStop(); shown = false; view?.onPause() }

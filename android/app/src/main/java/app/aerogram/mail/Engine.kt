@@ -146,7 +146,7 @@ class Engine(private val app: App, private val problem: () -> String? = { Pages.
         private val lines = Lines(this, app.threads, numbers::incrementAndGet, { SSLContext.getDefault().socketFactory }, app.http.hostnameVerifier, { app.online })
         private val transfers = Transfers(this, app.threads, numbers::incrementAndGet)
         private val bridge = Bridge(
-            this, PhoneJobs(app), app.threads, app.dbThread, app.keyThread, app.database, app.secrets, app.store, app.web, Dns(), lines, transfers, { background },
+            this, PhoneJobs(app), app.threads, app.dbThread, app.keyThread, app.database, app.secrets, app.store, app.web, Dns(), lines, transfers, app.updater, { background },
             ready = { app.main.post { ready = true; if (!stopping) while (early.isNotEmpty()) early.removeFirst().let { (name, data) -> text(event(name, data)) } } },
             ui = { text, number -> app.main.post { if (number == faceNumber && faceLink != null) face?.post(text) } },
             done = { app.main.post { finished?.complete(Ran.WHOLE) } },

@@ -47,11 +47,18 @@ fun lineTrouble(e: Throwable, online: Boolean = true, handshake: Boolean = false
     return LineTrouble(code, e)
 }
 
+/** A web request that never left the phone. The codes tell the engine that it may be made again without fear, also when it sends a message. */
+fun neverLeft(e: Throwable, host: String, online: Boolean): Trouble = when {
+    !online -> Trouble("ENETUNREACH", "There is no internet connection.", e)
+    causes(e).any { it is UnknownHostException } -> Trouble("ENOTFOUND", "This phone could not find $host. Check its internet connection, and a VPN or private DNS if you use one.", e)
+    else -> Trouble("ENETUNREACH", "This phone could not connect to $host. Check its internet connection, and a VPN if you use one.", e)
+}
+
 /** The same for web requests, in the words and codes of engine/host/node.js. */
 fun webTrouble(e: Throwable, host: String, online: Boolean): Trouble = when {
     e is Trouble -> e
     causes(e).any { it is java.io.InterruptedIOException } -> Trouble("timeout", "$host did not answer in time.", e)
     causes(e).any { it is CertificateException || it is CertPathValidatorException || it is SSLPeerUnverifiedException } -> Trouble("tls", "The certificate of $host is not valid.", e)
     !online -> Trouble("offline", "There is no internet connection.", e)
-    else -> Trouble("offline", "Could not reach $host.", e)
+    else -> Trouble("offline", "The connection to $host broke off.", e)
 }

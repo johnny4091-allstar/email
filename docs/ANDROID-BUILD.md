@@ -93,4 +93,6 @@ Push through Google would need a server that sees people's mailboxes, which Aero
 
 ## Google Play
 
+**Take one line out first**: `REQUEST_INSTALL_PACKAGES` in `AndroidManifest.xml`. It lets a copy from the APK file install new versions of itself. Google Play updates its own copies and [does not allow this permission](https://support.google.com/googleplay/android-developer/answer/12085295) for that. A copy from Google Play notices where it came from and never uses it.
+
 Play Console asks for a privacy policy and the Data safety form. The app needs no declaration for a foreground service, exact alarms or battery. Accounts, costs and developer verification are in [SETUP.md](SETUP.md).

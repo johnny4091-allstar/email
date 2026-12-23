@@ -359,3 +359,21 @@ test('the package for the phone holds the client ids for the phone, and no other
   assert.deepEqual(forPhone({ google: undefined }), {});
   assert.deepEqual(forPhone(), {});
 });
+
+test('new versions: what is half loaded stays, and Kotlin says why a server was not reached', async () => {
+  const said = [], link = { postMessage(text) {
+    const m = JSON.parse(text);
+    said.push([m.name, ...(m.args || [])]);
+    if (m.id && m.name === 'http') queueMicrotask(() => link.onmessage({ data: JSON.stringify({ id: m.id, error: { code: 'ENOTFOUND', message: 'This phone could not find mail.example.' } }) }));
+    if (m.id && m.name === 'update-download') queueMicrotask(() => { link.onmessage({ data: '{"event":"update-progress","data":{"bytes":5}}' }); link.onmessage({ data: JSON.stringify({ id: m.id, result: { file: 'a.apk' } }) }); });
+  } };
+  const host = webviewHost(openBridge(link), { version: '1', online: true, update: { how: 'self', system: '35', arch: 'arm64-v8a' } }, {}, { url: 'https://updates.example' });
+  await host.update.hold({ file: null, version: '2.0.0' });
+  assert.deepEqual(said, [], 'the beginning of a package is not thrown away at every start');
+  await host.update.hold({ file: 'a.apk', version: '2.0.0' }); await host.update.hold(null);
+  assert.deepEqual(said.splice(0), [['update-hold', 'a.apk'], ['update-hold', null]]);
+  const heard = [];
+  assert.equal(await host.update.download('https://x.example/a', { name: 'a.apk', size: 9, sha512: 'x', progress: (n) => heard.push(n), signal: new AbortController().signal }), 'a.apk');
+  assert.deepEqual(heard, [5]);
+  await assert.rejects(host.http('https://mail.example/'), (e) => e.code === 'offline' && e.message === 'This phone could not find mail.example.' && e.cause.code === 'ENOTFOUND');
+});

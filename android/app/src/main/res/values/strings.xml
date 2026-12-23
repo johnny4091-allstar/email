@@ -23,6 +23,8 @@
     <string name="tap_lost_text">Aerogram could not finish its work in the background. Tap to look at the message.</string>
     <string name="due_late">Something is waiting for you</string>
     <string name="due_late_text">A scheduled message or a reminder may be due, but Aerogram could not finish its work in the background. Open the app to catch up.</string>
+    <string name="updated">Aerogram %s is installed</string>
+    <string name="updated_text">Tap to open it. Your mail and accounts are as before.</string>
     <string name="limits_open">Open settings</string>
     <string name="not_now">Not now</string>
     <string name="update_webview">Update</string>

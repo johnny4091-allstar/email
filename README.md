@@ -12,8 +12,8 @@ Get the files from the [releases page](https://github.com/johnny4091-allstar/ema
 
 | | File | Needs |
 | --- | --- | --- |
-| **Windows** | `Aerogram-Setup-0.1.2.exe` | Windows 10 or 11, 64-bit |
-| **Android** | `Aerogram-0.1.2.apk` | Android 10 or newer |
+| **Windows** | `Aerogram-Setup-0.1.3.exe` | Windows 10 or 11, 64-bit |
+| **Android** | `Aerogram-0.1.3.apk` | Android 10 or newer |
 
 - **Windows** says that the publisher is unknown, because the program is not signed yet. Choose *More info*, then *Run anyway*. Some company computers refuse unsigned programs altogether.
 - **Android** asks whether your browser or file app may install apps. Allow it for this one file; you can switch it off again afterwards.
@@ -55,9 +55,9 @@ The pictures show sample mail.
 - Pictures from the web stay blocked until you allow them, so senders do not learn that you opened a message.
 - No advertising and no tracking.
 
-## Known limits of 0.1.2
+## Known limits of 0.1.3
 
-- This version does not update itself. New versions appear on the releases page.
+- 0.1.2 and older cannot look for new versions, so install 0.1.3 by hand once. From then on Aerogram says when there is a new version, and installs it when you agree. The portable program for Windows opens the download page instead.
 - The Android trial is signed with a temporary key. Later trials install over earlier ones, but the first version with the final key will need the trial to be removed. Mail on the server is not affected; tasks and settings kept only in the app are lost.
 - Google Calendar and Google Contacts need a sign-in that is not switched on yet.
 

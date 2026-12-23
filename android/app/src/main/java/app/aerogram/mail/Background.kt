@@ -92,6 +92,7 @@ class Alarm : BroadcastReceiver() { override fun onReceive(context: Context, int
 class Again : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) Background.again(context.app)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) Updater.arrived(context.app)
     }
 }
 

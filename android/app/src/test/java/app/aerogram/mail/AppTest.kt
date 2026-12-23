@@ -98,4 +98,13 @@ class AppTest {
         app.signIn.returned(android.net.Uri.parse("app.aerogram.mail:/oauth/yahoo?code=x")) // nobody asked: ignored
         assertNull(app.prefs.getString("sign-in", null))
     }
+
+    @Test fun `a network that Android holds back counts as none, and comes back`() {
+        val net = app.getSystemService(android.net.ConnectivityManager::class.java); val call = shadowOf(net).networkCallbacks.single(); val n = net.activeNetwork!!; val able = net.getNetworkCapabilities(n)!!
+        shadowOf(able).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        call.onAvailable(n); call.onCapabilitiesChanged(n, able); call.onBlockedStatusChanged(n, false); assertTrue(app.online)
+        call.onBlockedStatusChanged(n, true); assertFalse("held back in the background", app.online); call.onCapabilitiesChanged(n, able); assertFalse("still held back", app.online)
+        call.onBlockedStatusChanged(n, false); assertTrue(app.online); call.onLost(n); assertFalse(app.online)
+        call.onAvailable(n); call.onCapabilitiesChanged(n, able); assertTrue(app.online)
+    }
 }

@@ -39,7 +39,7 @@ class BridgeTest {
     private val database by lazy { Database(File(folder.root, "mail.db")) }
     private val spool by lazy { File(folder.root, "spool") }
     private val bridge: Bridge by lazy {
-        Bridge(heard, phone, threads, dbThread, keyThread, database, Secrets(File(folder.root, "s.json"), keys), Store(File(folder.root, "files")), Web(client, spool, "Aerogram/9.9"), Dns { _, _ -> null }, lines, Transfers(heard, threads, numbers::incrementAndGet), { false }, { ready++ }, { t, p -> toUi += t to p }, { done++ })
+        Bridge(heard, phone, threads, dbThread, keyThread, database, Secrets(File(folder.root, "s.json"), keys), Store(File(folder.root, "files")), Web(client, spool, "Aerogram/9.9"), Dns { _, _ -> null }, lines, Transfers(heard, threads, numbers::incrementAndGet), Updater(File(folder.root, "updates"), client), { false }, { ready++ }, { t, p -> toUi += t to p }, { done++ })
     }
     private val web = MockWebServer()
     @After fun close() { lines.closeAll(); web.close(); dbThread.submit { database.close() }.get(); threads.shutdownNow(); dbThread.shutdown(); keyThread.shutdown() }

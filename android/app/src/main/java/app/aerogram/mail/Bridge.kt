@@ -13,6 +13,9 @@ interface Phone {
     fun online(): Boolean
     fun ask(name: String, args: JSONArray, answer: (Any?, Throwable?) -> Unit)
     fun order(name: String, args: JSONArray)
+    /** `{ how, system, arch }` for new versions of the app, or null when this copy knows none. */
+    fun update(): Map<String, String>? = null
+    fun metered(): Boolean = false
 }
 
 /**
@@ -22,7 +25,7 @@ interface Phone {
 class Bridge(
     private val out: Out, private val phone: Phone, private val threads: ExecutorService, private val dbThread: Executor, private val keyThread: Executor,
     private val database: Database, private val secrets: Secrets, private val store: Store, private val web: Web, private val dns: Dns,
-    private val lines: Lines, private val transfers: Transfers, private val background: () -> Boolean,
+    private val lines: Lines, private val transfers: Transfers, private val updater: Updater, private val background: () -> Boolean,
     private val ready: () -> Unit, private val ui: (String, Int) -> Unit, private val done: () -> Unit,
 ) {
     /** Every question gets an answer, also one that makes no sense: the engine would wait for ever. */
@@ -47,7 +50,7 @@ class Bridge(
         fun act(): Unit = when (name) {
             "hello" -> {
                 lines.closeAll(); transfers.closeAll()
-                answer(mapOf("version" to phone.version, "services" to phone.services(), "online" to phone.online(), "background" to background(), "today" to LocalDate.now().toString()))
+                answer(mapOf("version" to phone.version, "services" to phone.services(), "online" to phone.online(), "background" to background(), "today" to LocalDate.now().toString(), "update" to phone.update()))
                 ready()
             }
             "db" -> soon(dbThread) { database.run(args.optJSONArray(0) ?: throw Trouble("invalid", "Nothing to save.")) }
@@ -80,10 +83,18 @@ class Bridge(
             "file-stream" -> if (args.text(1) == "write") answer(mapOf("transfer" to transfers.take(store, args.text(0))))
                 else { val f = store.existing(args.text(0)); val (n, go) = transfers.send(f::inputStream); answer(mapOf("transfer" to n)); go() }
 
+            "metered" -> soon { phone.metered() }
+            "update-download" -> {
+                val job = updater.job(); var part = -1L
+                work { val o = args.obj(0); val all = o.optLong("size").coerceAtLeast(1); answer(mapOf("file" to updater.download(job, o) { bytes -> (bytes * 100 / all).let { if (it != part) { part = it; out.text(event("update-progress", mapOf("bytes" to bytes))) } } })) }
+            }
+            "update-stop" -> updater.stop()
+            "update-hold" -> { val keep = args.at(0) as? String; soon { updater.hold(keep) } }
+
             "ui" -> ui(args.text(0), args.optInt(1))
             "done" -> done()
             "notify", "dismiss", "badge", "browse", "log", "alarm", "sign-in-cancel" -> now { phone.order(name, args) }
-            "file-pick", "file-save", "file-open", "file-share", "sign-in", "redirect-for", "google-token" ->
+            "file-pick", "file-save", "file-open", "file-share", "sign-in", "redirect-for", "google-token", "update-install" ->
                 phone.ask(name, args) { value, e -> if (e == null) answer(value) else fail(e) }
             else -> fail(Trouble("unsupported", "This phone app does not know \"${safeName(name)}\"."))
         }

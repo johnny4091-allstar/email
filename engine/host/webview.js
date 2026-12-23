@@ -211,7 +211,7 @@ export function webviewHost(bridge, hello = {}, services = {}, updates = null) {
       if (e.code === 'invalid') throw new MailError('invalid', `The request to ${u.hostname} could not be sent.`, { cause: e });
       if (e.code === 'toobig') throw new MailError('toobig', `The answer of ${u.hostname} is too large.`, { cause: e });
       if (e.code === 'refused') throw new MailError('refused', e.message, { cause: e });
-      throw new MailError('offline', `Could not reach ${u.hostname}.`, { cause: e });
+      throw new MailError('offline', ['offline', 'ENOTFOUND', 'ENETUNREACH'].includes(e.code) && e.message !== e.code && e.message ? e.message : `Could not reach ${u.hostname}.`, { cause: e }); // Kotlin knows why
     } finally { clearTimeout(timer); late.catch(() => {}); }
   }
 
@@ -227,7 +227,7 @@ export function webviewHost(bridge, hello = {}, services = {}, updates = null) {
       try { return (await please('update-download', { url, name, size, sha512 })).file; } finally { heard = null; signal.removeEventListener('abort', stop); }
     },
     install: (file, { version, code, file: { size, sha512 } }) => please('update-install', { file, version, code, size, sha512 }),
-    async hold(job) { tell('update-hold', job?.file ?? null); },
+    async hold(job) { if (!job || job.file) tell('update-hold', job?.file ?? null); },
   };
 
   const host = {

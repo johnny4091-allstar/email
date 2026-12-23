@@ -58,4 +58,34 @@ class WebTest {
             "::", "::1", "fe80::1", "fc00::1", "fd12::1", "ff02::1", "2001:db8::1", "2001:0:1::1", "64:ff9b::a00:1", "2002:c0a8:1::1", "::ffff:10.0.0.1", "::a00:1")) assertTrue(a, isPrivate(InetAddress.getByName(a)))
         for (a in listOf("93.184.216.34", "8.8.8.8", "100.63.0.1", "172.32.0.1", "192.0.1.1", "2606:4700::1111", "2001:4860:4860::8888", "64:ff9b::808:808", "2002:808:808::1", "::ffff:8.8.8.8")) assertFalse(a, isPrivate(InetAddress.getByName(a)))
     }
+
+    /** Answers each connection as `talk` says: a number is the status of a proper answer, null hangs up after the request, -1 hangs up before the handshake. */
+    private fun lame(vararg talk: Int?, job: (String, List<String>) -> Unit) {
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String>()); val turn = java.util.concurrent.atomic.AtomicInteger()
+        Server { plain ->
+            val what = talk[turn.getAndIncrement().coerceAtMost(talk.size - 1)]
+            if (what == -1) return@Server
+            val s = secure(plain, Certificates.good); val first = s.line() ?: return@Server
+            var length = 0; while (true) { val l = s.line() ?: break; if (l.isEmpty()) break; if (l.startsWith("Content-Length:", true)) length = l.substringAfter(':').trim().toInt() }
+            repeat(length) { s.getInputStream().read() }
+            seen += first.substringBefore(' ')
+            if (what != null) s.say("HTTP/1.1 $what OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        }.use { job("https://localhost:${it.port}/", seen) }
+    }
+    @Test fun `a question on a line that broke is asked again, a message is not`() {
+        lame(null, null, 200) { url, seen -> assertEquals(200, get(url).status); assertEquals(3, seen.size) }
+        lame(null, 200) { url, seen -> assertEquals("offline", code { get(url, "method" to "POST", "body" to "a letter") }); assertEquals("it may have arrived, so once only", listOf("POST"), seen) }
+        lame(-1, -1, 200) { url, seen -> assertEquals("it never left, so it may go again", 200, get(url, "method" to "POST", "body" to "a letter").status); assertEquals(listOf("POST"), seen) }
+    }
+    @Test fun `what never left the phone says so`() {
+        lame(-1) { url, seen -> val e = assertThrows(Trouble::class.java) { get(url, "method" to "POST", "body" to "x") }; assertEquals("ENETUNREACH", e.code); assertTrue(e.message!!, "localhost" in e.message!!); assertEquals(0, seen.size) }
+        val none = Web(client.newBuilder().dns { throw java.net.UnknownHostException(it) }.build(), folder.root, "Test")
+        assertEquals("ENOTFOUND", code { none.request(JSONObject(mapOf("url" to "https://mail.example/", "timeout" to 5000))) })
+        val off = Web(client.newBuilder().dns { throw java.net.UnknownHostException(it) }.build(), folder.root, "Test") { false }
+        val t = System.nanoTime(); assertEquals("There is no internet connection.", assertThrows(Trouble::class.java) { off.request(JSONObject(mapOf("url" to "https://mail.example/"))) }.message); assertTrue("no waiting without a network", System.nanoTime() - t < 1_000_000_000)
+    }
+    @Test fun `an untrusted certificate is not asked again, and time is kept`() {
+        Server(Certificates.stranger) { }.use { assertEquals("tls", code { get("https://localhost:${it.port}/") }) }
+        Server(Certificates.good) { s -> s.line(); Thread.sleep(8000) }.use { val t = System.nanoTime(); assertEquals("timeout", code { get("https://localhost:${it.port}/", "timeout" to 1500) }); assertTrue(System.nanoTime() - t < 4_000_000_000) }
+    }
 }

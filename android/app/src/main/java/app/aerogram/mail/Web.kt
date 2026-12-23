@@ -15,7 +15,11 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /** Web requests of the engine: https only, no cookies, nothing kept on the phone. OkHttp, because Android's own client refuses PROPFIND and REPORT. */
-class Web(private val client: OkHttpClient, private val spool: File, private val agent: String, private val online: () -> Boolean = { true }) {
+class Web(client: OkHttpClient, private val spool: File, private val agent: String, private val log: (String) -> Unit = {}, private val online: () -> Boolean = { true }) {
+    /** Set as soon as a connection stands and the request goes out. Before that, nothing can have happened at the other side. */
+    private class Left { @Volatile var yes = false }
+    private val client = client.newBuilder().addNetworkInterceptor { chain -> chain.request().tag(Left::class.java)?.yes = true; chain.proceed(chain.request()) }.build()
+
     /** `body` above 1 MB is a file that `body.finish()` removes. */
     class Answer(val status: Int, val headers: Map<String, String>, val body: Body)
     class Body(val length: Long, private val small: ByteArray?, private val file: File?) {
@@ -41,18 +45,39 @@ class Web(private val client: OkHttpClient, private val spool: File, private val
             val public = o.optBoolean("publicOnly")
             if (public && (':' in url.host || url.host.all { it.isDigit() || it == '.' }) && isPrivate(InetAddress.getByName(url.host))) throw NotPublic()
             // Never from https to http, whatever the server says.
-            val c = client.newBuilder().callTimeout(time, TimeUnit.MILLISECONDS).followRedirects(redirect == "follow" && !public).followSslRedirects(false)
+            // One time counts for the whole answer: a server that thinks for a while is not a broken line, `pingInterval` finds those.
+            val c = client.newBuilder().readTimeout(time, TimeUnit.MILLISECONDS).writeTimeout(time, TimeUnit.MILLISECONDS).followRedirects(redirect == "follow" && !public).followSslRedirects(false)
                 .apply { if (public) dns(PublicDns(url.host, client.dns)) }.build()
-            c.newCall(request).execute().use { r ->
+            patiently(c, request, url.host, time).use { r ->
                 if (redirect == "error" && r.isRedirect) throw Trouble("refused", "${url.host} answered with another address.")
                 return Answer(r.code, r.headers.names().associate { it.lowercase() to r.headers.values(it).joinToString(", ") }, take(r.body.byteStream(), r.body.contentLength(), o.optLong("limit").takeIf { it in 1..MOST } ?: MOST))
             }
         } catch (e: IllegalArgumentException) {
             throw Trouble("invalid", "This request cannot be sent.", e)
         } catch (e: java.io.IOException) {
-            if (generateSequence<Throwable>(e) { it.cause }.take(12).any { it is NotPublic }) throw Trouble("refused", "The app does not open addresses in your own network for a message.", e)
+            if (notPublic(e)) throw Trouble("refused", "The app does not open addresses in your own network for a message.", e)
             throw webTrouble(e, url.host, online())
         }
+    }
+
+    /**
+     * A phone that wakes up or changes from Wi-Fi to mobile data loses its open lines, and for a moment finds no names. So a request that failed
+     * is made again on a new line: always when it never left the phone, and also later when it only reads. Everything else could happen twice.
+     */
+    private fun patiently(c: OkHttpClient, request: Request, host: String, time: Long): okhttp3.Response {
+        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(time)
+        for (turn in 0..WAITS.size) {
+            val left = Left(); val rest = TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime()).coerceAtLeast(1)
+            val call = c.newCall(request.newBuilder().tag(Left::class.java, left).build()).apply { timeout().timeout(rest, TimeUnit.MILLISECONDS) }
+            try { return call.execute() } catch (e: java.io.IOException) {
+                val again = turn < WAITS.size && brokenLine(e) && (!left.yes || request.method in READS) && online() && System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAITS[turn]) < end
+                log("web: ${request.method} ${generateSequence<Throwable>(e) { it.cause }.take(4).joinToString(" < ") { it.javaClass.simpleName }}${if (left.yes) "" else ", never left"}${if (again) ", again" else ""}")
+                if (!again) throw if (!left.yes && brokenLine(e)) neverLeft(e, host, online()) else e
+                quietly { c.connectionPool.evictAll() }
+                Thread.sleep(WAITS[turn])
+            }
+        }
+        throw IllegalStateException()
     }
 
     /** `length` is what the server says, if it says anything. What really comes is counted. */
@@ -77,12 +102,17 @@ class Web(private val client: OkHttpClient, private val spool: File, private val
     }
     private companion object {
         val OURS = setOf("host", "content-length", "transfer-encoding", "connection", "cookie", "accept-encoding")
+        val READS = setOf("GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT")
+        val WAITS = longArrayOf(300, 1200, 3000)
         val WITH_BODY = setOf("POST", "PUT", "PATCH", "PROPPATCH", "REPORT")
         const val MOST = 200L * 1024 * 1024
     }
 }
 
 private class NotPublic : UnknownHostException()
+private fun notPublic(e: Throwable) = generateSequence(e) { it.cause }.take(12).any { it is NotPublic }
+/** The line itself, and not time, certificate or a rule of ours. */
+private fun brokenLine(e: Throwable) = !notPublic(e) && webTrouble(e, "", true).code == "offline"
 
 /** Refuses private addresses at the moment of connecting: a name can lead somewhere else than it did when it was checked before. Equal for equal hosts, so that open lines are used again. The name of a proxy is not looked at. */
 private data class PublicDns(val host: String, val base: okhttp3.Dns) : okhttp3.Dns {

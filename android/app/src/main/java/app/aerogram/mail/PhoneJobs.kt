@@ -3,7 +3,9 @@ package app.aerogram.mail
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.Build
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import java.io.File
@@ -13,6 +15,8 @@ import java.util.UUID
 class PhoneJobs(private val app: App) : Phone {
     override val version: String get() = BuildConfig.VERSION_NAME
     override fun online() = app.online
+    override fun metered() = app.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+    override fun update() = mapOf("how" to if (Updater.fromPlay(app)) "store" else "self", "system" to Build.VERSION.SDK_INT.toString(), "arch" to Build.SUPPORTED_ABIS.first())
     /** Client ids for signing in: packed by tools/build.mjs. A debug build takes a file of its own first, for the test provider. */
     override fun services(): Any {
         if (BuildConfig.DEBUG) runCatching { File(app.filesDir, "services.json").readText() }.getOrNull()?.let { return Raw(it) }
@@ -39,6 +43,7 @@ class PhoneJobs(private val app: App) : Phone {
             if (name == "google-token") return@post app.google.token(args.obj(0), answer)
             val screen = app.screen?.takeIf { it.shown } ?: return@post answer(null, Trouble("unsupported", "Please open Aerogram for this."))
             when (name) {
+                "update-install" -> app.threads.execute { try { app.updater.install(app, args.obj(0)); answer(null, null) } catch (e: Throwable) { answer(null, e) } }
                 "sign-in" -> app.signIn.start(screen, args.optString(0), args.optString(1), answer)
                 "file-pick" -> args.obj(0).let { o -> screen.pick(o.optBoolean("multiple", true), o.optBoolean("images")) { uris ->
                     app.threads.execute { try { answer(uris.map { app.store.take(app.contentResolver, it.uri, it.ours) }, null) } catch (e: Throwable) { answer(null, e) } }

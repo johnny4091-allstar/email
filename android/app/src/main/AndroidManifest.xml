@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- For new versions of Aerogram itself (Updater.kt). Android asks the person each time. Google Play does not allow this for copies it hands out: see docs/ANDROID-BUILD.md. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Only for Android 10 and 11: urgent work of WorkManager is a short foreground service there. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" android:maxSdkVersion="30" />
 
@@ -75,6 +77,7 @@
 
         <receiver android:name=".NoticeButton" android:exported="false" />
         <receiver android:name=".Alarm" android:exported="false" />
+        <receiver android:name=".Installed" android:exported="false" />
         <receiver android:name=".Again" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

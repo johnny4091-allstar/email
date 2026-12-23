@@ -56,7 +56,7 @@ class EngineTest {
             override fun order(name: String, args: JSONArray) { synchronized(logs) { when (name) { "log" -> logs += "${args.optString(0)}: ${args.optString(1)}"; "notify" -> notes += args.obj(0); "alarm" -> alarm = args.optLong(0) } } }
         }
         val lines = Lines(this, threads, numbers::incrementAndGet, { trust.sslSocketFactory() }, client.hostnameVerifier)
-        private val bridge = Bridge(this, phone, threads, dbThread, dbThread, database, Secrets(File(folder.root, "s.json"), keys), Store(File(folder.root, "files")), Web(client, File(folder.root, "spool"), "Aerogram/1.0"), Dns { _, _ -> null }, lines, Transfers(this, threads, numbers::incrementAndGet), { background }, { ready = true }, { t, _ -> synchronized(toUi) { toUi += JSONObject(t) } }, { done++ })
+        private val bridge = Bridge(this, phone, threads, dbThread, dbThread, database, Secrets(File(folder.root, "s.json"), keys), Store(File(folder.root, "files")), Web(client, File(folder.root, "spool"), "Aerogram/1.0"), Dns { _, _ -> null }, lines, Transfers(this, threads, numbers::incrementAndGet), Updater(File(folder.root, "updates"), client), { background }, { ready = true }, { t, _ -> synchronized(toUi) { toUi += JSONObject(t) } }, { done++ })
         init {
             pages += this
             thread(isDaemon = true) {

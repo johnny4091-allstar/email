@@ -58,7 +58,7 @@ The pictures show sample mail.
 ## Known limits of 0.1.1
 
 - This version does not update itself. New versions appear on the releases page.
-- The Android trial is signed with a temporary key. Before installing a later version you will have to remove this one. Mail on the server is not affected; tasks and settings kept only in the app are lost.
+- The Android trial is signed with a temporary key. 0.1.1 installs over 0.1.0, but the first version with the final key will need the trial to be removed. Mail on the server is not affected; tasks and settings kept only in the app are lost.
 - Google Calendar and Google Contacts need a sign-in that is not switched on yet.
 
 Found a problem? [Open an issue](https://github.com/johnny4091-allstar/email/issues). Issues are public: leave out addresses, passwords and the text of messages.

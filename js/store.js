@@ -32,8 +32,9 @@ export const ui = {
 };
 
 const subs = new Set();
-let queued = false;
+let queued = false, changed = 0;
 const notify = () => {
+  changed++;
   if (queued) return;
   queued = true;
   queueMicrotask(() => { queued = false; subs.forEach((f) => f()); });
@@ -42,8 +43,8 @@ export const subscribe = (f) => { subs.add(f); return () => subs.delete(f); };
 
 /** Re-render the calling component on any store or screen change. */
 export function useApp() {
-  const [, tick] = useReducer((n) => n + 1, 0);
-  useEffect(() => subscribe(tick), []);
+  const [, tick] = useReducer((n) => n + 1, 0), seen = changed;
+  useEffect(() => { const off = subscribe(tick); if (changed !== seen) tick(); return off; }, []); // listening begins after the first drawing: what changed in between counts too
   return { state, ui };
 }
 

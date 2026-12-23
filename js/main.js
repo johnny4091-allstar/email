@@ -179,7 +179,7 @@ async function app() {
     root.querySelector('button').onclick = () => { location.reload(); };
     return;
   }
-  route(); draw(); listen();
+  route(); frame.watchStatus(); draw(); listen(); // a mailbox may have reported trouble while drafts were put back
   addEventListener('keydown', (e) => appKeys(e, { closeFront: frame.closeFront, closeWindow: os.close }), true);
   const changed = frame.joinShell(os, { onSearch: () => { clear(); setUI({ view: 'mail', reading: false, drawer: false }); setTimeout(() => document.getElementById('search')?.focus(), 80); } });
   os.on?.('zoom', (z) => toast(`Size: ${Math.round(z * 100)}%`, { ms: 1800 }));

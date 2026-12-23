@@ -11,8 +11,8 @@ const TYPES = {
 const EXT = { ...Object.fromEntries(Object.entries(TYPES).reverse().map(([e, t]) => [t, e])), 'application/ms-tnef': 'dat', 'application/ics': 'ics', 'image/jpg': 'jpg', 'message/delivery-status': 'txt', 'text/rfc822-headers': 'txt', 'application/x-zip-compressed': 'zip' };
 
 /** Files that run as a program, or make another program do something, when they are opened. */
-const RUNS = new Set(('ade adp apk app appinstaller application appref-ms appx appxbundle bas bat cab chm cmd com command cpl crx csh deb desktop diagcab dll dmg elf exe fxp gadget grp hlp hta htc img inf ins iso isp its jar jnlp job js jse ksh lib lnk mad maf mag mam maq mar mas mat mau mav maw mcf mda mdb mde mdt mdw mdz msc msh msh1 msh2 mshxml msh1xml msh2xml '
-  + 'msi msix msixbundle msp mst msu ops osd out paf pcd pif pkg pl plg prf prg ps1 ps1xml ps2 ps2xml psc1 psc2 psm1 pst py pyc pyw rb rdp reg rpm run scf scr sct search-ms settingcontent-ms sh shb shs slk sys theme tmp url vb vbe vbp vbs vhd vhdx vsmacros vsw vxd webpnp website wim ws wsc wsf wsh xbap xll xnk xpi library-ms').split(' '));
+const RUNS = new Set(('accda accde accdr ade adp ahk apk app appinstaller application appref-ms appx appxbundle bas bat cab chm cmd com command cpl crx csh deb desktop diagcab dll dmg elf exe fxp gadget grp hlp hta htc img inf ins iso isp its jar jnlp job js jse ksh lib lnk mad maf mag mam maq mar mas mat mau mav maw mcf mda mdb mde mdt mdw mdz msc msh msh1 msh2 mshxml msh1xml msh2xml '
+  + 'msi msix msixbundle msp mst msu ops osd out paf pcd pif pkg pl plg prf prg ps1 ps1xml ps2 ps2xml psc1 psc2 psm1 ppa ppam pst py pyc pyo pyw pyz pyzw rb rbw rdp reg rpm run scf scr sct search-ms settingcontent-ms sh shb shs slk sys theme tmp url vb vbe vbp vbs vhd vhdx vsmacros vsto vsw vxd webpnp website wim wll ws wsc wsf wsh xbap xla xlam xll xnk xpi library-ms').split(' '));
 const RUN_TYPES = /^application\/(x-(ms(dos-program|download|i)|dosexec|executable|sh|bat|java-archive|java-jnlp-file|ms-shortcut|apple-diskimage|iso9660-image)|java-archive|vnd\.android\.package-archive|vnd\.microsoft\.portable-executable|hta|javascript|ecmascript)$|^text\/(javascript|vbscript|x-sh)$/i;
 
 export const extension = (name) => (/\.([\p{L}\p{N}_-]{1,16})$/u.exec(String(name || ''))?.[1] || '').toLowerCase();
@@ -31,7 +31,9 @@ const short = (s, max) => { const c = [...s]; return c.length > max ? c.slice(0,
 
 /** A name that is safe to show and to suggest for saving: no folders, no tricks, always with its real ending in sight. */
 export function safeName(name, type, fallback = 'Attachment') {
-  let s = String(name ?? '').normalize('NFC').replace(HIDDEN, '').replace(/[\ud800-\udfff]/gu, '');
+  let s = String(name ?? '');
+  if (s.length > 1000) s = s.slice(0, 500) + s.slice(-500); // both ends count; the patterns below are slow on endless names
+  s = s.normalize('NFC').replace(HIDDEN, '').replace(/[\ud800-\udfff]/gu, '');
   s = s.split(/[\\/]/).filter((x) => x.trim() && !/^\.+$/.test(x.trim())).pop() || '';
   s = s.replace(/[<>:"|?*]/g, '_').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '');
   if (!s) s = fallback;
@@ -53,7 +55,7 @@ export function sniff(b) {
   if (starts(b, [0x42, 0x4d]) && b.length > 26) return 'image/bmp';
   if (starts(b, [0x66, 0x74, 0x79, 0x70], 4) && /^avi[fs]/.test(latin1(b, 8, 12))) return 'image/avif';
   if (starts(b, [0x25, 0x50, 0x44, 0x46, 0x2d])) return 'application/pdf';
-  if (/^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]{0,2000}?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(latin1(b, 0, Math.min(b.length, 4096)))) return 'image/svg+xml';
+  if (/^\s*(<\?xml[^>]*>\s*)?(<!--(?:(?!-->)[\s\S]){0,2000}-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(latin1(b, 0, Math.min(b.length, 4096)))) return 'image/svg+xml';
   return null;
 }
 /** A drawing can carry scripts. Such a file is never handed over as a picture. */

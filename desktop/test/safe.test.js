@@ -18,7 +18,7 @@ test('names from messages cannot leave the folder or pretend to be something els
 });
 
 test('files that can run something are never opened', () => {
-  for (const n of ['a.exe', 'a.pdf.scr', 'a.JS', 'a.lnk', 'a.url', 'a.iso', 'a.vhdx', 'a.settingcontent-ms', 'a.library-ms', 'a.ps1', 'a.hta', 'a.xll', 'a.jar', 'a.svg', 'file']) assert.ok(canRun(safeName(n)), n);
+  for (const n of ['a.exe', 'a.pyzw', 'a.rbw', 'a.pyo', 'a.ahk', 'a.accde', 'a.vsto', 'a.xla', 'a.wll', 'a.pdf.scr', 'a.JS', 'a.lnk', 'a.url', 'a.iso', 'a.vhdx', 'a.settingcontent-ms', 'a.library-ms', 'a.ps1', 'a.hta', 'a.xll', 'a.jar', 'a.svg', 'file']) assert.ok(canRun(safeName(n)), n);
   for (const n of ['a.pdf', 'a.docx', 'a.xlsx', 'a.jpg', 'a.png', 'a.txt', 'a.zip', 'a.csv', 'a.ics', 'a.mp4']) assert.ok(!canRun(safeName(n)), n);
 });
 

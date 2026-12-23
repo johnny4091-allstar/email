@@ -50,7 +50,7 @@ function when(prop, zones) {
   const p = prop && parts(prop.value);
   if (!p) return null;
   if (p[7] || prop.params.VALUE === 'DATE') return { time: new Date(p[0], p[1], p[2]).getTime(), day: true };
-  const wall = Date.UTC(...p.slice(0, 6)), name = prop.params.TZID;
+  const wall = Date.UTC(...p.slice(0, 6)), name = prop.params.TZID?.slice(0, 200);
   if (p[6]) return { time: wall };
   if (!name) return { time: new Date(...p.slice(0, 6)).getTime() }; // the clock on the wall, wherever one is
   const known = [name, windowsZone(name), /([A-Za-z_]+\/[A-Za-z_+-]+(?:\/[A-Za-z_]+)?)$/.exec(name)?.[1], name.split('/').slice(-2).join('/')].find((z) => z && clock(z));
@@ -113,7 +113,7 @@ export function readInvite(source, hint = '') {
   let end = ends ? ends.time : start ? start.time + duration(e.DURATION?.value) : null;
   if (start && day && end <= start.time) { const d = new Date(start.time); end = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime(); }
   if (start && end < start.time) end = start.time;
-  const location = text(e.LOCATION?.value), notes = text(e.DESCRIPTION?.value).slice(0, 20000), link = [e['X-GOOGLE-CONFERENCE'], e['X-MICROSOFT-SKYPETEAMSMEETINGURL'], e.CONFERENCE].map((p) => p?.value.trim()).find((v) => /^https:\/\//i.test(v || ''));
+  const location = text(e.LOCATION?.value).slice(0, 5000), notes = text(e.DESCRIPTION?.value).slice(0, 20000), link = [e['X-GOOGLE-CONFERENCE'], e['X-MICROSOFT-SKYPETEAMSMEETINGURL'], e.CONFERENCE].map((p) => p?.value.trim()).find((v) => /^https:\/\//i.test(v || ''));
   const freq = Object.fromEntries((e.RRULE?.value || '').trim().toUpperCase().split(';').map((x) => x.split('='))), days = (freq.BYDAY || '').split(',').sort().join();
   const cancelled = method === 'CANCEL' || (method !== 'REPLY' && /CANCELLED/i.test(e.STATUS?.value || ''));
   return {

@@ -2,7 +2,7 @@
 import { basename } from 'node:path';
 
 // Types that can run something, or make Windows fetch something. They can be saved, never opened from the app.
-const RUNS = /\.(ade|adp|appinstaller|application|appref-ms|appx|appxbundle|bat|cab|chm|cmd|com|cpl|diagcab|dll|exe|gadget|hlp|hta|img|inf|ins|iso|isp|jar|jnlp|js|jse|library-ms|lnk|mad|maf|mda|mdb|mde|mdt|mdw|mdz|msc|msh\d?|mshxml|msi|msix|msixbundle|msp|mst|ops|pif|pl|ppkg|ps\d?(xml)?|psc\d|psd1|psm1|pyc?|pyw|pyz|rb|rdp|reg|scf|scr|sct|search-ms|searchconnector-ms|settingcontent-ms|shb|shs|svg|sys|theme|themepack|udl|url|vb|vbe|vbs|vhdx?|vxd|wcx|website|ws|wsb|wsc|wsf|wsh|xbap|xll|xnk)$/i;
+const RUNS = /\.(accd[aer]|ade|adp|appinstaller|application|appref-ms|appx|appxbundle|bat|cab|chm|cmd|com|cpl|diagcab|dll|exe|gadget|hlp|hta|img|inf|ins|iso|isp|jar|jnlp|js|jse|library-ms|lnk|mad|maf|mda|mdb|mde|mdt|mdw|mdz|msc|msh\d?|mshxml|msi|msix|msixbundle|msp|mst|ops|pif|pl|ppam?|ppkg|ps\d?(xml)?|psc\d|psd1|psm1|py[co]?|pyzw?|pyw|rbw?|ahk|rdp|reg|scf|scr|sct|search-ms|searchconnector-ms|settingcontent-ms|shb|shs|svg|sys|theme|themepack|udl|url|vb|vbe|vbs|vhdx?|vsto|vxd|wcx|website|wll|ws|wsb|wsc|wsf|wsh|xbap|xlam?|xll|xnk)$/i;
 export const canRun = (name) => RUNS.test(name) || !/\.[a-z0-9]{1,12}$/i.test(name);
 
 const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|com[\d¹²³]|lpt[\d¹²³])(\..*)?$/i;

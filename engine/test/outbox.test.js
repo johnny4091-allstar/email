@@ -37,6 +37,16 @@ story('a message goes out once, Bcc people stay hidden, and it is filed in Sent'
   assert.equal((await e.store.message('q1')).answered, true);
   assert.equal((await e.db.get("SELECT sent FROM people WHERE email = 'bob@aurora.test'")).sent, 1);
 });
+story('closing the app sends what still waits for Undo, once, and leaves scheduled mail alone', async (e, box) => {
+  await e.write('m1', { sendAt: Date.now() + 10000 });
+  await e.write('m2', { sendAt: Date.now() + 3600000 });
+  await sleep(50);
+  assert.equal(box.mail.length, 0);
+  await e.outbox.stop();
+  assert.deepEqual(box.mail.map((m) => /^Subject: (.*)/m.exec(m.text)[1].trim()), ['Subject m1']);
+  assert.equal(await e.folder('m1'), 'sent');
+  assert.equal(await e.folder('m2'), 'outbox');
+});
 story('undo before the time is up leaves a draft and sends nothing, and it can be sent later', async (e, box) => {
   await e.write('m1', { sendAt: Date.now() + 250 });
   await sleep(100);

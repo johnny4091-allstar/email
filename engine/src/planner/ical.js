@@ -80,7 +80,7 @@ function readEvent(c, zones, who) {
   const guests = every(c, 'ATTENDEE').map((p) => ({ ...personOf(p), status: STATUS[(param(p, 'PARTSTAT') || '').toUpperCase()] || 'waiting' })).filter((g) => g.email);
   const location = text(c, 'LOCATION').trim(), notes = text(c, 'DESCRIPTION').trim(), own = text(c, 'X-ONLINE').toUpperCase();
   const link = safeLink(text(c, 'X-GOOGLE-CONFERENCE')) || safeLink(text(c, 'CONFERENCE')) || safeLink(text(c, 'X-MICROSOFT-SKYPETEAMSMEETINGURL')) || meetingLink(text(c, 'URL'), location, notes);
-  const cancelled = text(c, 'STATUS').toUpperCase() === 'CANCELLED', title = text(c, 'SUMMARY').replace(/\s*\n\s*/g, ' ').trim();
+  const cancelled = text(c, 'STATUS').toUpperCase() === 'CANCELLED', title = text(c, 'SUMMARY').slice(0, 5000).replace(/\s*\n\s*/g, ' ').trim();
   return {
     start, length, cancelled,
     facts: {

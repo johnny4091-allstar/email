@@ -19,7 +19,7 @@ export function textOf(bytes) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return new TextDecoder('windows-1252').decode(bytes); }
 }
 /** Write to an address that was clicked in a message. */
-export const writeTo = (account) => ({ to, cc, subject, body }) => { const people = (l) => l.map((email) => ({ name: '', email })); act.openCompose({ to: people(to), cc: people(cc), subject, account, ...(body && { body: act.textHtml(body) }) }); };
+export const writeTo = (account) => ({ to, cc, bcc = [], subject, body }) => { const people = (l) => l.map((email) => ({ name: '', email })); act.openCompose({ to: people(to), cc: people(cc), bcc: people(bcc), subject, account, ...(body && { body: act.textHtml(body) }) }); };
 
 // --- what is going on with a file -----------------------------------------------------------------------
 const work = new Map(), heard = new Set(); // 'message/file' -> { word, since, done, total, error, again }

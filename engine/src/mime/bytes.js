@@ -36,7 +36,7 @@ export function fromBase64(text) {
 }
 const HEX = /^[0-9a-f]{2}$/i;
 export function fromQuotedPrintable(bytes) {
-  const s = latin1(bytes).replace(/[ \t]+(?=\r?\n|$)/g, ''), out = new Uint8Array(s.length);
+  const s = latin1(bytes).replace(/(?<![ \t])[ \t]+(?=\r?\n|$)/g, ''), out = new Uint8Array(s.length);
   let n = 0;
   for (let i = 0; i < s.length; i++) {
     if (s[i] !== '=') { out[n++] = s.charCodeAt(i); continue; }

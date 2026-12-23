@@ -638,6 +638,9 @@ export function createOutbox(ctx) {
       for (const [id, g] of guard) if (JSON.parse(g.json).account === account.id) guard.delete(id);
     },
     async stop() {
+      // The time to take a message back ends with the app: what the person has sent goes out now, not at the next start.
+      const now = Date.now(), last = host.online() ? await db.all("SELECT id FROM messages WHERE deleted = 0 AND sending IS NULL AND folder = 'outbox' AND sendat > ? AND sendat <= ?", [now, now + 60000]).catch(() => []) : [];
+      if (last.length) await Promise.race([Promise.allSettled(last.map((r) => ctx.parts.outbox.send(r.id))), new Promise((done) => { setTimeout(done, 12000); })]);
       stopped = true; live = false;
       clearTimeout(timer?.t); timer = null;
       offs.splice(0).forEach((off) => off?.());

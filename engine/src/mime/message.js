@@ -35,7 +35,7 @@ export function people(list, max = 1000) {
     email = /^[^@]*@/.test(email) ? email : '';
     const name = oneLine(words(p.name), 300).replace(/^["']+|["']+$/g, '');
     if (!email && !name) return;
-    if (email && !isAddress(email)) { const inner = /<([^<>\s]+@[^<>\s]+)>|([^\s<>"',;]+@[^\s<>"',;]+)/.exec(email); email = inner ? inner[1] || inner[2] : ''; if (!isAddress(email)) return; }
+    if (email && !isAddress(email)) { const inner = /<([^<>\s]+@[^<>\s]+)>|([^\s<>"',;]+@[^\s<>"',;]+)/.exec(email.slice(0, 1000)); email = inner ? inner[1] || inner[2] : ''; if (!isAddress(email)) return; }
     const key = `${lower(email)}\n${email ? '' : name}`;
     if (seen.has(key)) return;
     seen.add(key);

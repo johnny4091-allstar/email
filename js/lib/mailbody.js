@@ -84,7 +84,7 @@ export function readMailto(href) {
   const read = (s) => { try { return decodeURIComponent(s || ''); } catch { return s || ''; } }, [list, query = ''] = href.replace(/^mailto:/i, '').split('?');
   const asks = Object.fromEntries(query.split('&').map((x) => { const i = x.indexOf('='); return [x.slice(0, i).toLowerCase(), read(x.slice(i + 1))]; }));
   const people = (s) => String(s || '').split(/[,;]/).map((x) => x.trim()).filter((x) => /^[^\s@]+@[^\s@]+$/.test(x));
-  return { to: people(`${read(list)},${asks.to || ''}`), cc: people(asks.cc), subject: asks.subject || '', body: asks.body || '' };
+  return { to: people(`${read(list)},${asks.to || ''}`), cc: people(asks.cc), bcc: people(asks.bcc), subject: asks.subject || '', body: asks.body || '' };
 }
 
 function highlight(root, terms) {

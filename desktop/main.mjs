@@ -45,8 +45,14 @@ let leaving = null; // the installer that starts once everything is closed
 // --- secrets: encrypted by Windows for this person, one small file -----------------------------------------
 const secretsFile = join(DATA, 'secrets.json');
 let secrets = null, writing = Promise.resolve();
-const loadSecrets = async () => { secrets ??= JSON.parse(await readFile(secretsFile, 'utf8').catch((e) => { if (e.code === 'ENOENT') return '{}'; throw e; })); return secrets; };
-const storeSecrets = () => (writing = writing.catch(() => {}).then(async () => { await writeFile(`${secretsFile}.new`, JSON.stringify(secrets)); await rename(`${secretsFile}.new`, secretsFile); }));
+const loadSecrets = async () => {
+  if (secrets) return secrets;
+  const text = await readFile(secretsFile, 'utf8').catch((e) => { if (e.code === 'ENOENT') return '{}'; throw e; });
+  let read;
+  try { read = JSON.parse(text); } catch { log('error', 'secrets.json was damaged; passwords have to be entered again'); await rename(secretsFile, `${secretsFile}.damaged`).catch(() => {}); }
+  return (secrets ??= read && typeof read === 'object' ? read : {});
+};
+const storeSecrets = () => (writing = writing.catch(() => {}).then(async () => { await writeFile(`${secretsFile}.new`, JSON.stringify(secrets), { flush: true }); await rename(`${secretsFile}.new`, secretsFile); }));
 
 // --- files -----------------------------------------------------------------------------------------------
 const stored = (id) => { if (!/^[\w-]{1,120}$/.test(id)) throw new Error('Bad file id'); return join(MAIL, 'files', id); };
@@ -288,7 +294,7 @@ app.on('before-quit', (e) => {
   e.preventDefault(); // first the page hands over what is being written, then the engine finishes what it is saving
   if (quitting) return;
   quitting = true;
-  const stop = () => { left = null; clearTimeout(slow); if (!engine) return app.quit(); engine.once('exit', () => { engine = null; app.quit(); }); toEngine({ kind: 'stop' }); setTimeout(() => { engine?.kill(); }, 5000); };
+  const stop = () => { left = null; clearTimeout(slow); if (!engine) return app.quit(); engine.once('exit', () => { engine = null; app.quit(); }); toEngine({ kind: 'stop' }); setTimeout(() => { engine?.kill(); }, 18000); };
   const slow = setTimeout(stop, 2000);
   if (!win || win.isDestroyed()) return stop();
   left = stop;

@@ -273,6 +273,15 @@ test('body: the whole message when the parts are not known, and files that open 
   await assert.rejects(e.content.methods.fileData({ message: 'm1', attachment: '../../x' }), MailError);
   await assert.rejects(e.content.methods.body({ id: 'nope' }), (x) => x.code === 'notfound');
 });
+test('nothing in a message can stop the window: nesting, style sheets, giant cells', () => {
+  const deep = incoming(`${'<div>'.repeat(5000)}deep${'</div>'.repeat(5000)}<p>after</p>`).html;
+  assert.ok((deep.match(/<div/g) || []).length <= 300 && /deep/.test(deep) && /<p>after/.test(deep));
+  assert.equal((deep.match(/<div/g) || []).length, (deep.match(/<\/div/g) || []).length);
+  assert.ok(!/a\{a\{/.test(incoming(`<style>${'a{'.repeat(20000)}</style><p>x`).html));
+  assert.match(incoming('<style>@media (max-width:600px){.a{color:red}}</style><p class="a">x').html, /@media/, 'ordinary rules stay');
+  const cells = incoming('<table><tr><td rowspan="65534" colspan="1000">a<td colspan="3">b</table>').html;
+  assert.match(cells, /rowspan="100"/); assert.match(cells, /colspan="100"/); assert.match(cells, /colspan="3"/);
+});
 test('an invitation is handed to the calendar once its message has been read', async (t) => {
   const e = await setup(), told = [];
   t.after(() => e.stop());

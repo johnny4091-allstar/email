@@ -30,7 +30,7 @@ export function fromText(text, { fold = true } = {}) {
     while (i > 0 && (lines[i - 1][0] === '>' || !lines[i - 1].trim())) i--;
     while (i < lines.length && !lines[i].trim()) i++;
     let from = i;
-    for (let up = i - 1, seen = ''; up >= 0 && up > i - 5; up--) { seen = `${lines[up].trim()} ${seen}`.trim(); if (WROTE.test(seen)) { from = up; break; } }
+    for (let up = i - 1, seen = ''; up >= 0 && up > i - 5; up--) { seen = `${lines[up].trim()} ${seen}`.trim(); if (seen.length < 1000 && WROTE.test(seen)) { from = up; break; } }
     if (i < lines.length && lines.slice(0, from).some((l) => l.trim())) quote = from;
   }
   const own = render(lines.slice(0, quote)), rest = quote < lines.length ? `<div data-quote>${render(lines.slice(quote))}</div>` : '';

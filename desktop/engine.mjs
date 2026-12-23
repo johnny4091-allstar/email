@@ -80,5 +80,5 @@ process.parentPort.on('message', async ({ data, ports }) => {
   if (data.kind === 'call') ready.then((e) => e.call(data.method, data.params), () => {});
   if (data.kind === 'online') { if (online !== data.online) { online = data.online; host.fire(online ? 'online' : 'offline'); } }
   if (data.kind === 'resume') host.fire('resume');
-  if (data.kind === 'stop') { await Promise.race([ready.then((e) => e.stop(), () => {}), new Promise((r) => { setTimeout(r, 4000); })]); host.db.close(); process.exit(0); }
+  if (data.kind === 'stop') { await Promise.race([ready.then((e) => e.stop(), () => {}), new Promise((r) => { setTimeout(r, 16000); })]); host.db.close(); process.exit(0); }
 });

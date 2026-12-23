@@ -6,6 +6,7 @@ import { tokens, write, decode, VOID, toText } from './html.js';
 const DROP = new Set(['script', 'title', 'iframe', 'object', 'embed', 'applet', 'noembed', 'noframes', 'frameset', 'template', 'svg', 'math', 'audio', 'video', 'textarea', 'select', 'xmp', 'plaintext']); // with their content
 const GONE = new Set(['html', 'head', 'meta', 'link', 'base', 'frame', 'form', 'input', 'button', 'param', 'source', 'track', 'bgsound', 'basefont', 'keygen', 'dialog', 'slot', 'portal', 'noscript']); // only the tag itself
 const ATTRS = new Set(['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'valign', 'border', 'cellpadding', 'cellspacing', 'colspan', 'rowspan', 'bgcolor', 'color', 'face', 'size', 'style', 'class', 'id', 'dir', 'lang', 'start', 'type', 'value', 'reversed', 'nowrap', 'noshade', 'hspace', 'vspace', 'role', 'name', 'summary', 'scope', 'headers', 'datetime', 'cite', 'open', 'data-quote', 'data-signature', 'data-ink', 'data-remote', 'hidden']);
+const LOOSE = new Set(['p', 'li', 'dt', 'dd', 'tr', 'td', 'th', 'thead', 'tbody', 'tfoot', 'colgroup', 'caption', 'body']); // often not closed
 const PICTURE = /^data:image\/(png|jpe?g|gif|webp|bmp|avif)[;,]/i;
 export const LIMIT = 6e6; // letters of HTML kept from one message
 
@@ -21,12 +22,13 @@ const enc = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').repl
 /** Style rules without anything that fetches, runs or leaves the message's own place. */
 export function css(source, { sheet = false } = {}) {
   let s = String(source).replace(/<!--|-->|[<\u0000]/g, '');
+  if (/(?:\{[^{}]*){20}/.test(s)) return ''; // nobody nests rules this deep, and the window stops on thousands
   if (s.includes('/*')) { let out = '', i = 0; for (;;) { const a = s.indexOf('/*', i); if (a < 0) { out += s.slice(i); break; } out += s.slice(i, a); const b = s.indexOf('*/', a + 2); if (b < 0) break; i = b + 2; } s = out; }
   // Written as escapes, a harmful word would pass the checks below.
   if (s.includes('\\')) s = s.replace(/\\([0-9a-f]{1,6})\s?/gi, (all, h) => { const c = parseInt(h, 16); return c > 32 && c < 127 ? String.fromCharCode(c).replace(/[<"'\\{};]/, '') : all; }).replace(/\\([g-z(:@-])/gi, '$1');
   s = s.replace(/@import\b[^;]*(;|$)/gi, '').replace(/@(charset|namespace)\b[^;{]*;/gi, '').replace(/(-moz-binding|behavior|-ms-behavior)\s*:[^;}]*/gi, '')
     .replace(/expression\s*\(/gi, 'none(').replace(/(javascript|vbscript)\s*:/gi, '')
-    .replace(/(?:url|image|image-set|src)\(\s*(?!\s*["']?data:image\/(?:png|jpe?g|gif|webp))[^)]{0,4000}\)?/gi, 'none')
+    .replace(/(?:url|image|image-set|src)\((?!\s*["']?data:image\/(?:png|jpe?g|gif|webp))[^)]{0,4000}\)?/gi, 'none')
     .replace(/position\s*:\s*(fixed|sticky|absolute)/gi, 'position:static');
   if (!sheet) return s;
   // The message is shown inside a box of the app, so rules for the page go to the box that takes its place.
@@ -55,16 +57,20 @@ const skipper = () => { // leaves out an element with everything in it
 /** One pass with the rules both ways share. `each(token)` may change an opening tag or return null to drop it. */
 function rewrite(html, each) {
   const out = [], skip = skipper();
-  let size = 0;
+  let size = 0, deep = 0, over = 0; // elements in each other, and how many of them were left out
   for (const tok of tokens(html)) {
     if (size > LIMIT) break;
     if (skip(tok) || tok.t === 'close' && GONE.has(tok.name)) continue;
+    if (tok.t !== 'text' && !VOID.has(tok.name) && !GONE.has(tok.name) && !LOOSE.has(tok.name)) {
+      if (tok.t === 'open') { if (deep >= 300) { over++; continue; } deep++; } else if (over) { over--; continue; } else if (deep) deep--;
+    }
     if (tok.t === 'open') {
       if (GONE.has(tok.name) || !/^[a-z][a-z0-9]{0,20}(:[a-z0-9]+)?$/.test(tok.name)) continue;
       for (const [k, v] of tok.attrs) {
         if (!ATTRS.has(k)) tok.attrs.delete(k);
         else if (k === 'href') { const a = tok.name === 'a' || tok.name === 'area' ? safeLink(v) : ''; if (a) tok.attrs.set(k, enc(a)); else tok.attrs.delete(k); } else if (k === 'style') tok.attrs.set(k, enc(css(decode(v))));
         else if ((k === 'src' || k === 'data-remote') && tok.name !== 'img') tok.attrs.delete(k);
+        else if ((k === 'rowspan' || k === 'colspan') && !(parseInt(v, 10) <= 100)) tok.attrs.set(k, '100'); // thousands of cells of this size stop the window
       }
     }
     const done = each(tok, out);

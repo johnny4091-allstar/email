@@ -303,7 +303,7 @@ export const signatureHtml = (acc) => (acc?.signature ? `<div data-signature>${a
 function narrowed(source, id) {
   if (!globalThis.CSSStyleSheet || !/<style/i.test(source)) return source;
   const name = `was-${id.replace(/\W/g, '')}`;
-  const own = (sel) => sel.split(/,(?![^(]*\))/).map((x) => `.${name} ${x.trim().replace(/^(html|:root)\b[^\s>+~]*\s*>?\s*(?=body\b|$)|^(html|:root)\b[^\s>+~]*/, '').replace(/^body\b[^\s>+~]*/, '')}`.trimEnd()).join(',');
+  const own = (sel) => (sel.length > 5000 ? `.${name} .none` : sel.split(/,(?![^(]*\))/).map((x) => `.${name} ${x.trim().replace(/^(html|:root)\b[^\s>+~]*\s*>?\s*(?=body\b|$)|^(html|:root)\b[^\s>+~]*/, '').replace(/^body\b[^\s>+~]*/, '')}`.trimEnd()).join(','));
   const walk = (rules) => [...rules].map((r) => (r.selectorText ? `${own(r.selectorText)}{${r.style.cssText}}` : r.media ? `@media ${r.media.mediaText}{${walk(r.cssRules)}}` : '')).join('\n');
   const sheet = (css) => { try { const s = new CSSStyleSheet(); s.replaceSync(css); return walk(s.cssRules).replace(/</g, '\\3c '); } catch { return ''; } };
   return `<div class="${name}">${source.replace(/(<style[^>]*>)([\s\S]*?)<\/style\s*>/gi, (_, tag, css) => `${tag}${sheet(css)}</style>`)}</div>`;

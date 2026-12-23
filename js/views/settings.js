@@ -59,7 +59,7 @@ const INDEX = [
     ['accounts', 'list', 'Password and servers', 'imap smtp sign in again change sync calendar contacts'],
     ...(platform === 'android' ? [['device', 'notices', 'Notifications from Android', 'permission allow alerts'], ['device', 'battery', 'New mail while the app is closed', 'background battery saving late autostart'], ['device', 'links', 'Mail addresses in other apps', 'default mailto links']]
       : [['device', 'tray', 'Keep running when the window is closed', 'notification area tray background close quit'], ['device', 'login', 'Start with Windows', 'autostart sign in boot'], ['device', 'default', 'Default mail app', 'mailto links windows']]),
-    ['about', 'version', 'Version', 'number build'], ['about', 'updates', 'New versions', 'update upgrade automatic check install beta test'], ['about', 'stored', 'What is stored where', 'privacy data files password encrypted folder'], ['about', 'licences', 'Licences', 'open source software'],
+    ['about', 'version', 'Version', 'number build'], ['about', 'updates', 'New versions', 'update upgrade automatic check install beta test'], ['about', 'stored', 'What is stored where', 'privacy data files password encrypted folder'], ['about', 'privacy', 'Privacy policy', 'data protection rights'], ['about', 'licences', 'Licences', 'open source software'],
   ]),
 ];
 
@@ -625,13 +625,15 @@ function Updates() {
       <${Row} id="update-channel" label="Which versions" hint=${u.channel === 'beta' ? 'Test versions come earlier and can have faults. When you go back, the version you have stays until a newer normal one is out.' : 'Test versions come earlier and can have faults.'}><${Segmented} label="Which versions" value=${u.channel} onChange=${(channel) => ask('setUpdates', { channel })} options=${[{ v: 'stable', label: 'Normal' }, { v: 'beta', label: 'Test' }]} /><//>`}
   <//>`;
 }
+const PRIVACY = 'https://aerogram-updates-eo3a.onrender.com/privacy'; // admin/src/privacy.js. Google Play asks for it here and in the store
 function About() {
   const [list, setList] = useState(null), [d] = useDevice();
   const show = (e) => { if (e.currentTarget.open && !list) import('../data/licences.js').then((m) => setList(m.LICENCES.filter((x) => !x.on || x.on === platform)), () => setList([])); };
   return html`
     <${Row} id="version" label=${`Aerogram ${state.version && state.version !== 'live' ? state.version : ''}`} hint=${platform === 'android' ? `For Android${d?.webview ? `, with WebView ${d.webview}` : ''}` : 'For Windows'}><//>
     <${Updates} />
-    <${Group} title="What is stored where"><dl class="where" data-row="stored">${WHERE.map(([k, v]) => html`<div key=${k}><dt>${k}</dt><dd>${v}</dd></div>`)}</dl><//>
+    <${Group} title="What is stored where"><dl class="where" data-row="stored">${WHERE.filter(([k]) => k !== 'New versions' || ui.update?.how !== 'store').map(([k, v]) => html`<div key=${k}><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
+      <p><a class="btn line" data-row="privacy" href=${PRIVACY} target="_blank" rel="noopener noreferrer"><span>Privacy policy</span></a></p><//>
     <${Group} title="Licences"><p class="mute">Aerogram uses free software by other people. Thank you.</p>
       <details data-row="licences" onToggle=${show}><summary>Show the programs and their licences</summary>
         ${!list ? html`<${Busy}>One moment<//>` : html`<ul class="lic">${list.map((x) => html`<li key=${x.name}><details><summary>${x.name}<small>${[x.use, x.licence].join(', ')}</small></summary><pre>${x.text}</pre></details></li>`)}</ul>`}</details><//>`;

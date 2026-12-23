@@ -164,7 +164,7 @@ class Updater(private val folder: File, client: OkHttpClient, private val room: 
 
         /** Google Play updates its own copies, and allows nothing else for them. */
         @Suppress("DEPRECATION")
-        fun fromPlay(c: Context) = runCatching { if (Build.VERSION.SDK_INT >= 30) c.packageManager.getInstallSourceInfo(c.packageName).installingPackageName else c.packageManager.getInstallerPackageName(c.packageName) }.getOrNull() == "com.android.vending"
+        fun fromPlay(c: Context) = BuildConfig.PLAY || runCatching { if (Build.VERSION.SDK_INT >= 30) c.packageManager.getInstallSourceInfo(c.packageName).installingPackageName else c.packageManager.getInstallerPackageName(c.packageName) }.getOrNull() == "com.android.vending"
 
         /** The new version runs for the first time. Android closed the app for it and does not open it again. */
         fun arrived(app: App) {

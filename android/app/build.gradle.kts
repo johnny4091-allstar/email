@@ -14,6 +14,9 @@ val code = (findProperty("versionCode") as String?)?.toInt() ?: appVersion.subst
 val signing = Properties().apply { rootDir.resolve("signing.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
 fun sign(name: String): String? = providers.environmentVariable("AEROGRAM_$name").orNull ?: signing.getProperty(name.lowercase())
 
+/** `-Pplay`: the copy for Google Play. It cannot install new versions of itself, because Play does that and forbids the permission for it. */
+val play = providers.gradleProperty("play").isPresent
+
 android {
     namespace = "app.aerogram.mail"
     compileSdk = 37
@@ -23,10 +26,12 @@ android {
         targetSdk = 36 // what Google Play asks of new apps since 31 August 2026
         versionCode = code
         versionName = appVersion
+        buildConfigField("boolean", "PLAY", "$play")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") } // only SQLite brings native code
     }
     androidResources { localeFilters += "en" }
     buildFeatures { buildConfig = true }
+    if (play) sourceSets["release"].manifest.srcFile("src/play/AndroidManifest.xml")
     signingConfigs {
         sign("KEYSTORE")?.let { store ->
             create("release") {

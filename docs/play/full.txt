@@ -1,0 +1,38 @@
+Aerogram brings your mail accounts together in one calm inbox under the northern lights.
+
+ALL YOUR ACCOUNTS
+Works with Gmail, Outlook.com, Hotmail, Microsoft 365, Yahoo, AOL, iCloud, Zoho, Fastmail, GMX and other mailboxes that offer IMAP. See everything together or one account at a time.
+
+MAIL THAT STAYS IN ORDER
+• Conversations, folders, categories, flags and pins
+• Focused and Other, or tabs
+• Snooze a message until you have time for it
+• Junk mail and blocked senders
+• Swipe to archive or delete, with Undo
+• Rules that sort arriving mail
+
+FIND IT AGAIN
+Search all accounts at once, by sender, date, attachment or exact words, also in mail that is only on the server.
+
+WRITE WITH EASE
+• Formatting, signatures and templates
+• Attachments and drafts
+• Send later
+• Undo send, for the moment after you press Send
+
+CALENDAR, PEOPLE AND TASKS
+Invitations, reminders, contact cards and a list for your day. Turn a message into a task. Calendars and contacts sync where your provider offers it.
+
+ALSO WITHOUT A CONNECTION
+Read and write on the road. Your changes go out when you are online again.
+
+YOUR MAIL IS YOURS
+• No ads and no tracking
+• No Aerogram account needed
+• Your device talks directly to your mail providers, over encrypted connections
+• Passwords are kept on your phone, encrypted
+
+GOOD TO KNOW
+Some providers ask for an app password, which you create in the settings of that account. Aerogram shows you where. With Gmail, Aerogram syncs mail; Google Calendar and Google Contacts are not connected yet. Some companies allow only mail apps that their administrator has approved.
+
+Aerogram is an independent app. It is not made by or connected with Google, Microsoft, Yahoo, Apple or any other mail provider. Their names belong to their owners.

@@ -26,5 +26,5 @@ export function downloadPage(found) {
 <link rel="stylesheet" href="/assets/css/base.css"><link rel="stylesheet" href="/assets/css/download.css"><script type="module" src="/assets/js/backdrop.js"></script></head>
 <body class="open"><canvas class="sky" aria-hidden="true"></canvas>
 <main class="page"><header class="frame"><img src="/assets/icon.svg" width="64" height="64" alt=""><h1>Aerogram</h1><p>${any ? 'All your mail accounts in one inbox. After this the app keeps itself up to date.' : 'There is nothing to download yet. Come back soon.'}</p></header>
-${any ? `<div class="gets">${KINDS.map(card).join('')}</div>` : ''}</main></body></html>`;
+${any ? `<div class="gets">${KINDS.map(card).join('')}</div>` : ''}<footer class="foot"><a href="/privacy">Privacy policy</a></footer></main></body></html>`;
 }

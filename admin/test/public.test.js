@@ -87,7 +87,7 @@ test('pages: a strict policy, no inline script, no address elsewhere', async () 
     assert.match(await (await fetch(`${s.at}/`)).text(), /nothing to download yet/);
     await out(owner, key, { version: '0.2.0', notes: '' }, { notes: 'Faster <search> & "more"' });
     await out(owner, key, { version: '0.3.0' }, { channel: 'beta' });
-    for (const path of ['/', '/admin/']) {
+    for (const path of ['/', '/privacy', '/admin/']) {
       const res = await fetch(s.at + path), text = await res.text(), policy = res.headers.get('content-security-policy');
       assert.match(policy, /default-src 'none'.*frame-ancestors 'none'/);
       assert.ok(!/unsafe|\*|https?:/.test(policy));

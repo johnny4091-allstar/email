@@ -93,6 +93,8 @@ Push through Google would need a server that sees people's mailboxes, which Aero
 
 ## Google Play
 
-**Take one line out first**: `REQUEST_INSTALL_PACKAGES` in `AndroidManifest.xml`. It lets a copy from the APK file install new versions of itself. Google Play updates its own copies and [does not allow this permission](https://support.google.com/googleplay/android-developer/answer/12085295) for that. A copy from Google Play notices where it came from and never uses it.
+`./gradlew :app:bundleRelease -Pplay` makes the bundle (`outputs/bundle/release/app-release.aab`). `-Pplay` leaves out `REQUEST_INSTALL_PACKAGES`, which lets a copy from the APK file install new versions of itself. Google Play updates its own copies and [does not allow this permission](https://support.google.com/googleplay/android-developer/answer/12085295) for that. Such a copy never asks the update server.
 
-Play Console asks for a privacy policy and the Data safety form. The app needs no declaration for a foreground service, exact alarms or battery. Accounts, costs and developer verification are in [SETUP.md](SETUP.md).
+The bundle must have a higher version than every APK that was handed out. When Google Play signs with the same key as those APKs, Play can update them, and Microsoft's sign-in needs no second entry. That key has to be given to Google before the first version goes out. Texts, pictures and answers for the Play Console are in [play/LISTING.md](play/LISTING.md).
+
+The privacy policy is `/privacy` on the update server (`admin/src/privacy.js`). The app needs no declaration for a foreground service, exact alarms or battery. Accounts, costs and developer verification are in [SETUP.md](SETUP.md).

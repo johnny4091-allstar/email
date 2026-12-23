@@ -12,6 +12,7 @@ import { isFull, note, openDb } from './db.js';
 import { addressOf, cookie, cookies, pathOf, rangeOf, readJson, refuse, Refusal, SAFE, sendJson } from './http.js';
 import { crowd, limits } from './limits.js';
 import { downloadPage } from './page.js';
+import { privacyPage } from './privacy.js';
 import { createReleases, keyId, keysIn } from './releases.js';
 import { CHANNELS, PLATFORMS } from '../public/js/words.js';
 
@@ -226,7 +227,10 @@ export function createApp({ folder, url, proxy = '', now = Date.now, log = conso
   }
   function front(req, res) {
     const newest = (id) => { const r = releases.forNew(id); return r && { ...r, address: releases.address(r, url), host: r.url && new URL(r.url).hostname }; };
-    const body = Buffer.from(downloadPage({ windows: newest('windows'), android: newest('android') }));
+    page(req, res, downloadPage({ windows: newest('windows'), android: newest('android') }));
+  }
+  function page(req, res, text) {
+    const body = Buffer.from(text);
     asset(req, res, '', { body, type: TYPES['.html'], tag: `"${createHash('sha256').update(body).digest('base64url').slice(0, 20)}"` });
   }
 
@@ -242,6 +246,7 @@ export function createApp({ folder, url, proxy = '', now = Date.now, log = conso
     m = /^\/files\/([0-9a-f]{32})\/([A-Za-z0-9._-]+)$/.exec(path);
     if (m) return download(req, res, m[1], m[2], ip);
     if (path === '/') return front(req, res);
+    if (path === '/privacy') return page(req, res, privacyPage());
     if (path === '/robots.txt') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('User-agent: *\nDisallow: /admin\nDisallow: /files\n'); }
     if (path === '/admin') { res.writeHead(308, { location: '/admin/' }); return res.end(); }
     if (path === '/admin/') return asset(req, res, 'index.html');

@@ -16,3 +16,10 @@
 .get details { margin-top: 20px; color: var(--mute); }
 .get summary { cursor: pointer; width: max-content; min-height: 28px; color: var(--link); }
 @media (max-width: 719px) { .page { padding-top: 36px; } .get { padding: 24px 20px; } .get + .get { border-left: 0; border-top: 1px solid var(--line); } }
+.foot { padding-top: 28px; text-align: center; } .foot a { color: #e9fff6; }
+.text { background: var(--paper); border-radius: 12px; padding: 28px; }
+.text section + section { margin-top: 28px; }
+.text h2 { font-size: 20px; margin-bottom: 8px; } .text h3 { font-size: 15px; margin: 14px 0 2px; }
+.text p { max-width: 70ch; line-height: 1.55; } .text p + p, .text section + p { margin-top: 10px; }
+.text a { color: var(--link); }
+@media (max-width: 719px) { .text { padding: 24px 20px; } }

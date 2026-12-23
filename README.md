@@ -12,8 +12,8 @@ Get the files from the [releases page](https://github.com/johnny4091-allstar/ema
 
 | | File | Needs |
 | --- | --- | --- |
-| **Windows** | `Aerogram-Setup-0.1.1.exe` | Windows 10 or 11, 64-bit |
-| **Android** | `Aerogram-0.1.1.apk` | Android 10 or newer |
+| **Windows** | `Aerogram-Setup-0.1.2.exe` | Windows 10 or 11, 64-bit |
+| **Android** | `Aerogram-0.1.2.apk` | Android 10 or newer |
 
 - **Windows** says that the publisher is unknown, because the program is not signed yet. Choose *More info*, then *Run anyway*. Some company computers refuse unsigned programs altogether.
 - **Android** asks whether your browser or file app may install apps. Allow it for this one file; you can switch it off again afterwards.
@@ -28,7 +28,7 @@ An iPhone app is planned.
 | Yahoo, AOL, iCloud, Zoho, Fastmail | App password from the settings of that account. Aerogram shows the way |
 | GMX, company, school or own server (IMAP) | Address and password |
 | Proton Mail | Through Proton Mail Bridge on the same computer. Windows only |
-| Outlook.com, Hotmail, Microsoft 365 | **Not in this version.** Microsoft asks for a registration of the app first |
+| Outlook.com, Hotmail, Microsoft 365 | Sign in on Microsoft's own page. Some companies let only their administrator approve new apps |
 
 ## What it does
 
@@ -55,10 +55,10 @@ The pictures show sample mail.
 - Pictures from the web stay blocked until you allow them, so senders do not learn that you opened a message.
 - No advertising and no tracking.
 
-## Known limits of 0.1.1
+## Known limits of 0.1.2
 
 - This version does not update itself. New versions appear on the releases page.
-- The Android trial is signed with a temporary key. 0.1.1 installs over 0.1.0, but the first version with the final key will need the trial to be removed. Mail on the server is not affected; tasks and settings kept only in the app are lost.
+- The Android trial is signed with a temporary key. Later trials install over earlier ones, but the first version with the final key will need the trial to be removed. Mail on the server is not affected; tasks and settings kept only in the app are lost.
 - Google Calendar and Google Contacts need a sign-in that is not switched on yet.
 
 Found a problem? [Open an issue](https://github.com/johnny4091-allstar/email/issues). Issues are public: leave out addresses, passwords and the text of messages.

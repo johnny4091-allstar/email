@@ -15,6 +15,7 @@ const HELP = `Makes and checks releases of Aerogram.
   node tools/release.mjs keys                               make your signing key, once
   node tools/release.mjs sign <package> --notes "What is new"   sign Aerogram-Setup-1.2.3.exe or an .apk
   node tools/release.mjs check <folder>                     check a finished release
+  node tools/release.mjs deliver <folder>                   bring it to your update server, where it lies ready until you send it out
 
   --key <file>          where the signing key is, instead of ${join(homedir(), '.aerogram', 'release-key.pem')}
   --notes-file <file>   what is new, from a text file
@@ -194,7 +195,7 @@ async function sign([file], options) {
     await writeFile(join(folder, 'release.json'), `${JSON.stringify({ manifest: manifest.toString('base64'), signature: signature.toString('base64'), key: keyId(raw) }, null, 2)}\n`);
     await check([folder]);
   } catch (e) { await rm(folder, { recursive: true, force: true }); throw e; }
-  say(`\nReady: ${folder}\nUpload this folder on the admin page. Nobody gets it before you say so there.`);
+  say(`\nReady: ${folder}\nBring it to the server with: node tools/release.mjs deliver ${relative(process.cwd(), folder)}\nOr upload the folder on the admin page. Nobody gets it before you say so there.`);
 }
 async function check([folder]) {
   if (!folder) stop(HELP);
@@ -210,13 +211,34 @@ async function check([folder]) {
   if (release.withdrawn) say(`Taken back, so the apps no longer accept: ${release.withdrawn.join(', ')}`);
 }
 
+/** The signature is all the server asks for. A version that was delivered waits on the admin page until somebody sends it out. */
+export async function deliver([folder], { url } = {}) {
+  await check([folder]);
+  const config = await configured(), base = new URL('/admin/api/deliveries', url || config.url).href, origin = new URL(base).origin;
+  const release = JSON.parse(await readFile(join(folder, 'release.json'), 'utf8')), { file } = JSON.parse(Buffer.from(release.manifest, 'base64')), PIECE = 8e6;
+  const call = async (method, path, body, json) => {
+    for (let turn = 0; ; turn++) {
+      const res = await fetch(base + path, { method, body, headers: { origin, ...(json && { 'content-type': 'application/json' }) } }).catch((e) => ({ status: 0, why: e.cause?.code || e.message }));
+      if (res.status >= 200 && res.status < 300) return res.json();
+      const said = res.status ? await res.json().catch(() => ({})) : {};
+      if (said.error?.code === 'at' && Number.isInteger(said.error.got)) return { got: said.error.got }; // a piece whose answer was lost
+      if (turn >= 4 || (res.status && res.status < 500 && res.status !== 429)) stop(said.error ? `${said.error.message} ${said.error.help || ''}`.trim() : `The server at ${origin} did not take it (${res.status || res.why}).`);
+      await new Promise((r) => { setTimeout(r, 1500 * 2 ** turn); });
+    }
+  };
+  const begun = await call('POST', '', JSON.stringify({ release, name: file.name, size: file.size }), true), bytes = await readFile(join(folder, file.name));
+  for (let at = begun.got; at < bytes.length;) at = (await call('PUT', `/${begun.id}?at=${at}`, bytes.subarray(at, at + PIECE))).got;
+  await call('POST', `/${begun.id}/finish`, '{}', true);
+  say(`Delivered to ${origin}. It lies ready on the admin page, and nobody gets it before you send it out there.`);
+}
+
 async function main([command, ...rest]) {
   const options = {}, plain = [];
   for (let i = 0; i < rest.length; i++) {
     const name = /^--(key|notes|notes-file|out)$/.exec(rest[i])?.[1];
     if (name) options[name] = rest[++i] ?? stop(`Something is missing after --${name}`); else if (rest[i] === '--testers') options.testers = true; else if (rest[i].startsWith('--')) stop(/pass/i.test(rest[i]) ? 'The passphrase is never given as an argument, because other programs can read it there.' : HELP); else plain.push(rest[i]);
   }
-  const run = { keys, sign, check }[command];
+  const run = { keys, sign, check, deliver }[command];
   if (!run) { say(HELP); if (command && command !== 'help' && command !== '--help') process.exitCode = 1; return; }
   await run(command === 'keys' ? options : plain, options);
 }

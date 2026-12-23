@@ -15,6 +15,7 @@ import { PeopleView } from './views/people.js';
 import { TodoView } from './views/todo.js';
 import { openSettings } from './views/settings.js';
 import * as accounts from './views/accounts.js';
+import { openUpdate, offerUpdate } from './views/update.js';
 import { Welcome } from './views/welcome.js';
 import { openShortcuts, openPalette, keyAction, appKeys } from './views/keys.js';
 
@@ -53,7 +54,7 @@ let engine = true; // false while the mail engine is being started again
 function Line() {
   const t = frame.lineNow({ engine });
   if (!t) return null;
-  const does = { signin: () => (accounts.openSignInAgain ? accounts.openSignInAgain(t.account) : openSettings('accounts')), accounts: () => openSettings('accounts'), check: () => act.sync(), about: () => openSettings('about'), install: () => live.ask('installUpdate') };
+  const does = { signin: () => (accounts.openSignInAgain ? accounts.openSignInAgain(t.account) : openSettings('accounts')), accounts: () => openSettings('accounts'), check: () => act.sync(), update: openUpdate };
   return html`<div class="statusline" role="status"><${Icon} n=${t.icon} /><button type="button" class="clip" title=${t.text} onClick=${(e) => { if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth) toast(t.text, { icon: t.icon, ms: 9000 }); }}>${t.text}</button>${t.button && html`<button type="button" class="do" onClick=${does[t.does]}>${t.button}</button>`}${!t.stay && html`<${IconBtn} n="x" size=${16} label="Hide this line" onClick=${() => frame.closeLine(t.key)} />`}</div>`;
 }
 
@@ -183,7 +184,9 @@ async function app() {
   addEventListener('keydown', (e) => appKeys(e, { closeFront: frame.closeFront, closeWindow: os.close }), true);
   const changed = frame.joinShell(os, { onSearch: () => { clear(); setUI({ view: 'mail', reading: false, drawer: false }); setTimeout(() => document.getElementById('search')?.focus(), 80); } });
   os.on?.('zoom', (z) => toast(`Size: ${Math.round(z * 100)}%`, { ms: 1800 }));
-  const look = () => { frame.watchStatus(); changed(); if (letter && state.accounts.length && !layersOpen()) write(letter); };
+  let settled = false; // a new version is offered when the mail is on the screen, not before
+  const look = () => { frame.watchStatus(); changed(); if (letter && state.accounts.length && !layersOpen()) write(letter); else if (settled) offerUpdate(); };
+  setTimeout(() => { settled = true; look(); }, 2500);
   subscribe(look); onLayers(look); look();
   begun(); // after what was open before: a notification that was pressed counts more
   addEventListener('online', () => setUI({})); addEventListener('offline', () => setUI({}));

@@ -119,6 +119,16 @@ export function createApp({ folder, url, proxy = '', now = Date.now, log = conso
   on('POST', '/uploads/:id/finish', 'editor', (c) => releases.finish(c.me, c.params.id));
   on('DELETE', '/uploads/:id', 'editor', (c) => releases.cancel(c.me, c.params.id));
 
+  // New versions brought by whoever holds the signing key, without an account here: the signature says that they may.
+  // They only lie ready. Bringing them out stays with the people of this page.
+  on('POST', '/deliveries', 'any', (c) => releases.begin(releases.courier(), c.body));
+  on('PUT', '/deliveries/:id', 'any', (c) => {
+    const length = Number(c.req.headers['content-length'] ?? NaN);
+    if (!(length <= PIECE)) refuse(413, 'size', 'Send the file in smaller pieces.');
+    return releases.piece(releases.courier(), c.params.id, Number(c.query.get('at')), length, c.req);
+  }, { raw: true });
+  on('POST', '/deliveries/:id/finish', 'any', (c) => releases.finish(releases.courier(), c.params.id));
+
   on('GET', '/people', 'owner', () => ({ people: auth.people(), links: auth.links(), demanded: auth.demanded() }));
   on('POST', '/people/invite', 'owner', withPassword((c) => linkFor(auth.invite(c.me, c.body))));
   on('DELETE', '/people/links/:link', 'owner', (c) => auth.uninvite(c.me, c.params.link));

@@ -84,14 +84,18 @@ For an empty one on your own computer, without a name: write only the line `AERO
 ## Bringing out a version
 
 1. On your computer, build and sign the version as in `SETUP.md`. You get a folder like `release-windows-1.4.2`.
-2. On the admin page choose **Bring out a version** and then that folder. The server checks the signature, whether the file is complete, the system and that the version is higher than the last. If the line breaks, the upload goes on where it was, also after you close the page and choose the folder again within two days.
-3. Read and correct what is new. People see these words.
-4. Choose who gets it first:
+2. Deliver it: `node tools/release.mjs deliver dist/release-windows-1.4.2`. That needs no account, because the server takes only what is signed with a key it knows. The version then lies ready on the first page. **Send update** there brings it to everybody, for all systems at once, and asks for your password. That is all.
+
+To go step by step, or to send it to a few people first:
+
+1. Open **Details** there, or bring the folder yourself under **Releases**, **Bring out a version**. The server checks the signature, whether the file is complete, the system and that the version is higher than the last. If the line breaks, the upload goes on where it was, also after you close the page and choose the folder again within two days.
+2. Read and correct what is new. People see these words.
+3. Choose who gets it first:
    - **Testers** are people who switched on test versions in the app. **Everyone** is all others and the testers.
      A version signed with `--testers` is refused by the apps of everyone else, even if somebody takes over this server. It cannot be moved to everyone later: build a higher version for that.
    - **5 of 100 devices** is a good start. Each device draws a number for each version, so it is not always the same people. All others go on getting the version before.
    - **Raise it by itself every day** adds some more each day until all have it. Pausing stops it.
-5. Look after a day or two whether anybody has trouble, and raise it. Whatever reaches many people asks for your password again: bringing a version to everyone, 50 of 100 devices or more, the daily plan, and changing the words of a version that is out.
+4. Look after a day or two whether anybody has trouble, and raise it. Whatever reaches many people asks for your password again: bringing a version to everyone, 50 of 100 devices or more, the daily plan, and changing the words of a version that is out.
 
 The apps ask every six hours, so it takes a day until most devices have seen it. Somebody who presses "Check for updates" gets it at once, whatever number you chose.
 New people find a version on `https://<your name>/`: the newest one that all devices get, so a bad one does not reach them first.

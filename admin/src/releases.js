@@ -86,6 +86,7 @@ export function createReleases({ db, now, folder, log = () => {}, fetchOptions =
   const jumps = (r) => { const last = lastOut(r); return !!last && Math.floor(r.code / 1e6) > Math.floor(last.code / 1e6) + 1; };
   const store = (m, who, { url = null, stored }) => db.tx(() => {
     higher(m);
+    if (who.courier) who = { name: who.name };
     const id = Number(db.run(`INSERT INTO releases (platform, version, code, channel, state, percent, notes, minimum, manifest, signature, key, name, size, sha512, system, made, url, checked, stored, added, by)
       VALUES (?, ?, ?, ?, 'draft', 5, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, m.platform, m.version, codeOf(m.version), m.channel || 'stable', cleanNotes(m.notes), current(m.platform, 'stable')?.minimum ?? null,
       m.release.manifest, m.release.signature, m.release.key, m.file.name, m.file.size, m.file.sha512, m.system, m.date, url, url && now(), stored ? 1 : 0, now(), who.name).lastInsertRowid);
@@ -95,6 +96,11 @@ export function createReleases({ db, now, folder, log = () => {}, fetchOptions =
   const mismatch = () => refuse(422, 'hash', 'The file is not the one that was signed.', 'It was damaged or changed after signing. Take the file from the folder tools/release.mjs made, or make the release again.');
 
   // --- taking a file in ---
+  /** Who brings a version with nothing but its signature. The pieces lie under the first owner, whose key it is; the log says how it came. */
+  function courier() {
+    const owner = db.get("SELECT id FROM people WHERE role = 'owner' ORDER BY id LIMIT 1") || refuse(409, 'setup', 'This server has no owner yet.');
+    return { id: owner.id, name: 'Signed delivery', courier: true };
+  }
   async function begin(me, { release, name, size }) {
     const m = check(release);
     if (name !== m.file.name) refuse(422, 'name', `The folder holds ${String(name).slice(0, 120)}, the release is signed for ${m.file.name}.`, 'Choose the folder exactly as tools/release.mjs made it.');
@@ -371,6 +377,6 @@ export function createReleases({ db, now, folder, log = () => {}, fetchOptions =
       added: r.added, by: r.by, out: r.out, replaced: by, under: under || null, previous: last?.version || null, jump: r.state === 'draft' && jumps(r), tested: r.channel === 'stable' && r.tested > r.percent ? r.tested : null, trouble: r.trouble, checked: r.checked,
       over: !by && top !== r.version ? top : null, testers: signed.testers, untold: said.filter((x) => x.state === 'withdrawn' && !signed.withdrawn.includes(x.version)).map((x) => x.version), wrongly: said.filter((x) => x.state !== 'withdrawn' && signed.withdrawn.includes(x.version)).map((x) => x.version) };
   };
-  return { check, begin, piece, finish, elsewhere, progress, cancel, answer, file, current, chain, forNew, address, act, discard, forget, clear, tick, sweep, wake, restored, goOn, view, byId, all: () => db.all('SELECT * FROM releases ORDER BY code DESC, platform DESC'),
+  return { check, courier, begin, piece, finish, elsewhere, progress, cancel, answer, file, current, chain, forNew, address, act, discard, forget, clear, tick, sweep, wake, restored, goOn, view, byId, all: () => db.all('SELECT * FROM releases ORDER BY code DESC, platform DESC'),
     anyOut: () => !!db.get('SELECT 1 AS yes FROM releases WHERE out IS NOT NULL'), stop: () => { closing.abort(); for (const j of fetching.values()) j.stop.abort(); } };
 }

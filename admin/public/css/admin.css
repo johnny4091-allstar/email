@@ -228,3 +228,14 @@ input[type="radio"]:not(.sr) { accent-color: var(--blue); width: 18px; height: 1
   input:not([type="radio"]), textarea { font-size: 16px; }
   .notices { bottom: 74px; }
 }
+
+/* What lies ready to be sent out, and the link for new people */
+.ready, .give { display: grid; gap: 8px 16px; margin: 0 28px 18px; padding: 20px; border-radius: 14px; background: var(--tint); }
+.ready { grid-template-columns: auto minmax(0, 1fr); }
+.ready > .ico { color: var(--link); margin-top: 1px; }
+.ready h2, .give h2 { font-size: 19px; line-height: 30px; }
+.ready > div, .give > div { display: grid; gap: 10px; min-width: 0; }
+.ready .pre { white-space: pre-line; overflow-wrap: anywhere; }
+.ready .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 6px; }
+.give { grid-template-columns: minmax(0, 1fr) auto; align-items: center; } .give a { overflow-wrap: anywhere; }
+@media (max-width: 640px) { .ready, .give { margin-inline: 16px; grid-template-columns: minmax(0, 1fr); } .give .btn { justify-self: start; } }

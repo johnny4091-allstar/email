@@ -270,3 +270,9 @@
 }
 .set .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .set .pre { margin: 8px 0 0; white-space: pre-line; }
+
+/* "Update available" */
+.upd > p:first-child { display: flex; align-items: center; gap: 10px; font-size: 18px; }
+.upd h3 { font-size: 14px; margin: 0 0 4px; }
+.upd .pre { white-space: pre-line; overflow-wrap: anywhere; }
+.upd progress { width: 100%; }

@@ -97,11 +97,14 @@ When the system's question was answered with no, or its installation failed, the
 - **Windows, portable**: `how` is `page`.
 - **Android, from Google Play**: `how` is `store`; Play updates it, and rules forbid anything else. **From the file**: the app downloads the APK and hands it to Android, which accepts only the same signing key.
 
+The interface shows a window **Update available** with **Update now** and **Later** (`js/views/update.js`) as soon as a version is on offer or loaded, never while somebody writes. After **Later** it comes back a day later.
+
 ## The admin page
 
 A small server (`admin/`) with one folder for its data. It runs anywhere Node or Docker runs. See `ADMIN.md`.
 
-- **Overview**: per platform and channel the version on offer, how far it is out, and how many devices use which version.
+- **Deliveries**: `POST /admin/api/deliveries`, `PUT …/<id>?at=<n>`, `POST …/<id>/finish` take a signed version without an account (`tools/release.mjs deliver`). It becomes a draft; only a person who is signed in can send it out.
+- **Overview**: what lies ready, with one button to send it to everybody; the link for new people; per platform and channel the version on offer, how far it is out, and how many devices use which version.
 - **Releases**: upload, notes, percent, pause, resume, withdraw, important, oldest version that is still fine. A step asks for the password again when it brings a version to everyone or to the download page, reaches 50 of 100 devices or more, starts a plan, sets the oldest version that is still fine, or changes the words or `important` of a version that is out. Pausing and taking back never ask.
 - **People**: who may use the admin page. Owners manage people, editors manage releases.
 - **Activity**: who did what, when. Cannot be edited.

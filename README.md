@@ -8,7 +8,9 @@ All your mailboxes, calendars and contacts in one place, under the northern ligh
 
 ## Download
 
-Get the files from the [releases page](https://github.com/johnny4091-allstar/email/releases).
+### [Download Aerogram for Android or Windows](https://aerogram-updates-eo3a.onrender.com)
+
+That page always has the newest version. After that, the app tells you when an update is available.
 
 | | File | Needs |
 | --- | --- | --- |

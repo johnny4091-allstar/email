@@ -3,6 +3,7 @@ import { html, Btn, DialogHead, Icon, layersOpen, openDialog, useEffect, useRef,
 import { state, ui, useApp } from '../store.js';
 import { platform } from '../backend.js';
 import { ask } from '../live.js';
+import { splashOn } from '../lib/splash.js';
 import { offerNow, offerWords } from '../updates.js';
 
 const KEPT = 'aerogram-update-later';
@@ -39,6 +40,6 @@ export function openUpdate() {
 }
 /** Called whenever something changed. Never in the middle of writing or of another question. */
 export function offerUpdate() {
-  const free = !open && !layersOpen() && !ui.composers.length && !ui.drawer && state.accounts.length > 0 && document.visibilityState === 'visible';
+  const free = !open && !splashOn() && !layersOpen() && !ui.composers.length && !ui.drawer && state.accounts.length > 0 && document.visibilityState === 'visible';
   if (free && offerNow(ui.update, later())) openUpdate();
 }

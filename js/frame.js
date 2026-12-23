@@ -8,6 +8,7 @@ import { html, Btn, DialogHead, DRAWER, backButton, layerBack, layersOpen, openD
 import * as act from './actions.js';
 import { platform } from './backend.js';
 import { updateLine } from './updates.js';
+import { endSplash, splashOn } from './lib/splash.js';
 
 const matches = (q) => matchMedia(q).matches;
 
@@ -62,6 +63,7 @@ const everywhere = () => ({ account: 'all', folder: 'inbox' });
 const atHome = () => ui.view === 'mail' && ui.loc.folder === 'inbox' && !ui.loc.category && (ui.loc.account === 'all' || state.accounts.length < 2);
 /** What Back does now, the topmost thing first. Null: nothing, the app may be left. */
 export function nextBack() {
+  if (splashOn()) return endSplash;
   if (layersOpen()) return () => layerBack();
   if (!state?.accounts.length) return null;
   if (ui.drawer && matches(DRAWER)) return () => setUI({ drawer: false });
@@ -154,7 +156,7 @@ function edges(phone) {
 let asking = false;
 async function permission(phone) {
   if (asking || state.settings.askedNotifications || !state.settings.notifications || !Object.values(last).some((s) => s.state === 'idle')) return;
-  const free = () => !layersOpen() && !ui.composers.length && !ui.drawer && document.visibilityState === 'visible';
+  const free = () => !splashOn() && !layersOpen() && !ui.composers.length && !ui.drawer && document.visibilityState === 'visible';
   if (!free()) return;
   asking = true;
   try {

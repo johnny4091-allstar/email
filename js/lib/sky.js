@@ -1,13 +1,13 @@
 // The Aurora theme's backdrop: a night sky with northern lights, painted once onto two canvases behind the app.
 // The second canvas holds a brighter set of curtains that fades in while mail is being checked (see .sky.lit).
-const noise = (seed) => {
+export const noise = (seed) => {
   // Smooth 1-D value noise, repeatable so the sky looks the same on every visit.
   const at = (i) => { const s = Math.sin(i * 127.1 + seed * 311.7) * 43758.5453; return s - Math.floor(s); };
   return (x) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return at(i) * (1 - u) + at(i + 1) * u; };
 };
 
 /** One curtain: bright green lower edge, teal and violet rays above it. edge(x) and rise(x) are in pixels. */
-function curtain(g, w, { seed, edge, rise, power, hues }) {
+export function curtain(g, w, { seed, edge, rise, power, hues }) {
   const fold = noise(seed), ray = noise(seed + 9), fine = noise(seed + 23), veil = noise(seed + 41);
   g.globalCompositeOperation = 'lighter';
   for (let x = 0; x < w; x += 2) {
@@ -29,7 +29,7 @@ function curtain(g, w, { seed, edge, rise, power, hues }) {
   g.globalCompositeOperation = 'source-over';
 }
 
-function ridge(g, w, h, { seed, base, tall, step, color, trees }) {
+export function ridge(g, w, h, { seed, base, tall, step, color, trees }) {
   const n = noise(seed), m = noise(seed + 5);
   g.fillStyle = color;
   g.beginPath(); g.moveTo(0, h);
@@ -37,7 +37,7 @@ function ridge(g, w, h, { seed, base, tall, step, color, trees }) {
   g.lineTo(w, h); g.fill();
   if (!trees) return;
   for (let x = 0; x < w; x += 7 + 9 * m(x)) { // spruces along the near shore
-    const y = h - base - tall * n(x / 120) - tall * 0.3 * m(x / 31) + 3, s = 9 + 15 * n(x * 3.7);
+    const y = h - base - tall * n(x / 120) - tall * 0.3 * m(x / 31) + 3, s = (9 + 15 * n(x * 3.7)) * trees;
     g.beginPath(); g.moveTo(x, y - s);
     for (const [dx, dy] of [[0.17, 0.4], [0.09, 0.4], [0.26, 0.74], [0.14, 0.74], [0.34, 1.1], [-0.34, 1.1], [-0.14, 0.74], [-0.26, 0.74], [-0.09, 0.4], [-0.17, 0.4]]) g.lineTo(x + dx * s, y - s + dy * s);
     g.fill();

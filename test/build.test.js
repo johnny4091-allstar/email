@@ -17,6 +17,7 @@ test('the page of the apps', async (t) => {
   assert.match(page, /vendor\/fonts\/fonts\.css/);
   assert.match(page, /Content-Security-Policy/);
   assert.ok(page.indexOf('js/early.js') < page.indexOf('css/base.css'), 'the last look is known before anything is drawn');
+  assert.ok(page.indexOf('js/lib/splash.js') < page.indexOf('js/main.js'), 'the lights are up while the mailboxes open');
   assert.ok(!existsSync(`${out}/ui/js/data/sample.js`));
   assert.equal((await import(`${out}/ui/js/data/pictures.js`)).pictureUrl('cabin-hero'), null);
   for (const m of page.matchAll(/(?:src|href)="([^"#]+)"/g)) assert.ok(existsSync(`${out}/ui/${m[1]}`), m[1]);

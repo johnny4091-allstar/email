@@ -1,0 +1,44 @@
+/* The start of the apps: js/lib/splash.js. Always at night, whatever the look. */
+.splash { position: fixed; inset: 0; z-index: 200; overflow: hidden; background: linear-gradient(#0a1030, #0b1b38 45%, #0d2c40); color: #f1fffa; user-select: none; }
+.splash.done { opacity: 0; transform: scale(1.06); transition: opacity .8s ease, transform .8s ease; pointer-events: none; }
+.splash canvas { position: absolute; inset: 0; width: 100%; height: 100%; animation: splash-show 1.4s ease both; }
+.splash .lights { left: -8%; width: 116%; will-change: transform, opacity; animation: splash-show 2.6s .3s ease both, splash-drift 9s ease-in-out infinite alternate; }
+.splash .more { animation: splash-glow 6s 1.4s ease-in-out 2 both, splash-drift 7s ease-in-out infinite alternate-reverse; }
+.splash .mid { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; gap: 22px; padding: 0 20px 6vh; text-align: center; }
+.splash svg { width: clamp(120px, 34vmin, 200px); overflow: visible; animation: splash-drop 1.5s 1.1s both; }
+.splash svg path { stroke-dasharray: 60; animation: splash-draw .7s 2.3s ease-out both; }
+.splash .name { font-size: clamp(54px, 17vmin, 116px); font-weight: 700; letter-spacing: -.035em; line-height: 1.05; }
+.splash .say { position: relative; width: 100%; height: 2.7em; font-size: clamp(26px, 7.4vmin, 46px); font-weight: 600; letter-spacing: -.015em; line-height: 1.18; }
+.splash .say p { position: absolute; inset: 0; margin: 0; }
+.splash .goes { animation: splash-leave .45s var(--end) ease-in both; }
+.splash span { display: inline-block; animation: splash-hop .85s var(--d) both; }
+.splash button { position: absolute; left: 50%; bottom: calc(24px + var(--inset-bottom)); transform: translateX(-50%); min-width: 104px; min-height: 48px; text-align: center; padding: 0 22px; border: 0; border-radius: 12px; background: #1a3157; color: inherit; font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; }
+.splash button:focus-visible { outline: 3px solid #63f0b4; outline-offset: 2px; }
+.splash .line { position: absolute; left: 0; bottom: 0; width: 100%; height: 4px; background: #63f0b4; transform-origin: left; animation: splash-fill 11.2s linear both; }
+@keyframes splash-show { from { opacity: 0; } to { opacity: 1; } }
+@keyframes splash-glow { 0%, 100% { opacity: 0; } 50% { opacity: .9; } }
+@keyframes splash-drift { from { transform: translateX(-3%); } to { transform: translateX(3%); } }
+@keyframes splash-draw { from { stroke-dashoffset: 60; } to { stroke-dashoffset: 0; } }
+@keyframes splash-leave { to { opacity: 0; transform: translateY(-.5em); } }
+@keyframes splash-fill { from { transform: scaleX(0); } }
+@keyframes splash-drop {
+  0% { transform: translateY(-75vh) rotate(-14deg); animation-timing-function: cubic-bezier(.5, 0, .9, .6); }
+  48%, 82% { transform: none; animation-timing-function: cubic-bezier(.1, .6, .4, 1); }
+  66% { transform: translateY(-56px) rotate(4deg); animation-timing-function: cubic-bezier(.6, 0, .9, .5); }
+  91% { transform: translateY(-13px); }
+  100% { transform: none; }
+}
+@keyframes splash-hop {
+  0% { opacity: 0; transform: translateY(-1.5em) scale(.9, 1.1); animation-timing-function: cubic-bezier(.5, 0, .9, .6); }
+  40% { opacity: 1; transform: scale(1.1, .84); animation-timing-function: cubic-bezier(.1, .6, .4, 1); }
+  62% { transform: translateY(-.36em); animation-timing-function: cubic-bezier(.6, 0, .9, .5); }
+  82% { transform: scale(1.04, .95); }
+  100% { opacity: 1; transform: none; }
+}
+/* For people who switched movement off in their system: the same words fade in. */
+@media (prefers-reduced-motion: reduce) {
+  .splash .lights { animation: splash-show 2.6s .3s ease both; } .splash .more { display: none; }
+  .splash svg, .splash span { animation-name: splash-show; } .splash svg path { animation: none; }
+  .splash.done { transform: none; } @keyframes splash-leave { to { opacity: 0; } }
+}
+@media print { .splash { display: none; } }

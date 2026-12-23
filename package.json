@@ -1,6 +1,6 @@
 {
   "name": "aerogram-mail",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "Preview of an email client with one inbox for Outlook, Gmail, iCloud, Yahoo and IMAP accounts",
   "type": "module",

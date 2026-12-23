@@ -5,6 +5,7 @@ import { Icon, IconBtn, Avatar, Layers, toast, openMenu, confirmDialog, layersOp
 import { backend, shell, platform } from './backend.js';
 import * as live from './live.js';
 import { startSky } from './lib/sky.js';
+import { onSplashEnd } from './lib/splash.js';
 import * as act from './actions.js';
 import * as frame from './frame.js';
 import { conversations, badge } from './select.js';
@@ -187,7 +188,7 @@ async function app() {
   let settled = false; // a new version is offered when the mail is on the screen, not before
   const look = () => { frame.watchStatus(); changed(); if (letter && state.accounts.length && !layersOpen()) write(letter); else if (settled) offerUpdate(); };
   setTimeout(() => { settled = true; look(); }, 2500);
-  subscribe(look); onLayers(look); look();
+  subscribe(look); onLayers(look); onSplashEnd(look); look();
   begun(); // after what was open before: a notification that was pressed counts more
   addEventListener('online', () => setUI({})); addEventListener('offline', () => setUI({}));
   setInterval(() => setUI({}), 60000); // times such as "5 minutes ago", and snoozed mail that is due

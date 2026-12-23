@@ -14,7 +14,7 @@ import java.util.UUID
 /** The engine's wishes that need Android itself. Called on the bridge thread, works on the main thread. */
 class PhoneJobs(private val app: App) : Phone {
     override val version: String get() = BuildConfig.VERSION_NAME
-    override fun online() = app.online
+    override fun online() = app.connected()
     override fun metered() = app.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
     override fun update() = mapOf("how" to if (Updater.fromPlay(app)) "store" else "self", "system" to Build.VERSION.SDK_INT.toString(), "arch" to Build.SUPPORTED_ABIS.first())
     /** Client ids for signing in: packed by tools/build.mjs. A debug build takes a file of its own first, for the test provider. */

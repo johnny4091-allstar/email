@@ -10,6 +10,8 @@ const ORDER = ['inbox', 'sent', 'drafts', 'archive', null, 'trash', 'junk'];
 export const readable = (r) => !r.dropped && !r.extra.noselect && !r.extra.virtual;
 const needsMore = (r, days) => readable(r) && !r.extra.gone && (!r.extra.filled || (r.extra.days !== 0 && (days === 0 || days > r.extra.days)));
 
+/** The password could not be found on this device just now. No server has heard of it, so asking again soon harms nobody. */
+const HERE_ONLY = ['missing', 'unreadable'];
 /** The server refused to show it a moment ago. It is tried again after an hour, and nobody waits for it. */
 const unreadable = (r) => r.failed > Date.now() - HOUR;
 
@@ -40,7 +42,7 @@ export class Keeper {
     if (this.stopped || e?.code === 'cancelled') return;
     // Being turned away for a moment is normal at the large providers and not worth a warning at once.
     if (e?.code !== 'busy' || ++this.busyTimes > 3) { this.failing = true; this.ctx.fail(this.id, e); }
-    if (['signin', 'auth', 'tls', 'invalid', 'refused'].includes(e?.code)) this.line.until = Math.max(this.line.until, Date.now() + 30 * MINUTE); // trying a wrong password again and again locks accounts
+    if (['signin', 'auth', 'tls', 'invalid', 'refused'].includes(e?.code) && !HERE_ONLY.includes(e.reason)) this.line.until = Math.max(this.line.until, Date.now() + 30 * MINUTE); // trying a wrong password again and again locks accounts
     this.kick('full', Math.max(tuning.pauses[0], this.line.until - Date.now()) + 100);
   }
 

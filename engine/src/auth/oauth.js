@@ -253,6 +253,8 @@ export function createOAuth({ host, lock, log }) {
       const { status, data } = await askJson(host, plan.endpoints.token, { method: 'POST', form: {
         grant_type: 'refresh_token', refresh_token: set.refresh, client_id: plan.clientId, ...(plan.clientSecret && { client_secret: plan.clientSecret }), ...(plan.service === 'microsoft' && { scope: [...plan.who, ...set.asked].join(' ') }),
       } });
+      // Codes only: with them a lost sign-in can be explained later.
+      if (status !== 200) log('warn', `sign-in: ${set.service} did not renew it (${status} ${String(data?.error || '').replace(/\W/g, '').slice(0, 40)} ${/AADSTS\d+/.exec(String(data?.error_description))?.[0] || ''})`);
       if (status !== 200) throw oauthProblem(set.service, data?.error ? data : { error: 'server_error' }, { email, renewing: true, adminLink: adminLink(plan, plan.service === 'microsoft' && host.platform === 'android' ? String(await host.redirectFor('microsoft')) : 'http://localhost') });
       return tokenSet(plan, data, { asked: set.asked, before: set });
     },

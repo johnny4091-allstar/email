@@ -647,3 +647,16 @@ test('the discover method answers in plain data', async () => {
   assert.equal((await phone.m.discover({ email: 'a@proton.me' })).auth, 'none');
   assert.equal((await x.m.discover({ email: 'a@proton.me' })).auth, 'password');
 });
+
+test('a password store that is busy for a moment asks nobody to sign in again', async () => {
+  const x = await setup(), id = await saved(x), { get } = x.host.secrets, busy = async () => { throw new MailError('busy', 'The phone could not open its password store. Please try again.'); };
+  x.host.secrets.get = busy;
+  await assert.rejects(x.accounts.token(id), (e) => e.code === 'busy' && e.retry && !e.reason);
+  await x.store.apply([{ kind: 'add', c: 'accounts', item: { id: 'acc-2', provider: 'yahoo', email: 'sam@yahoo.example', label: 'Yahoo', sync: {}, private: { user: 'sam@yahoo.example', auth: 'password' } } }], { from: 'engine' });
+  x.vault.set('acc-2/password', 'open'); await assert.rejects(x.accounts.login('acc-2'), (e) => e.code === 'busy' && e.retry);
+  x.host.secrets.get = get;
+  assert.equal(await x.accounts.token(id), 'at-old'); assert.equal((await x.accounts.login('acc-2')).pass, 'open');
+  // A store that cannot be read at all is another matter.
+  x.host.secrets.get = async () => { throw new Error('damaged'); };
+  await assert.rejects(x.accounts.login('acc-2'), code('signin', 'unreadable'));
+});

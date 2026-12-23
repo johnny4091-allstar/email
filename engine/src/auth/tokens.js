@@ -2,7 +2,11 @@
 //   <account>/password      the password or app password
 //   <account>/tokens        mail: { service, access, refresh, expires, can, … } (see oauth.js)
 //   <account>/tokens-more   Google calendar and contacts, which are allowed separately
+import { MailError } from '../util.js';
 import { authError, serviceName } from './oauth.js';
+
+/** The password store of the device only had no time. What it holds is still there, so nobody has to sign in again. */
+export const notNow = (e) => (e instanceof MailError && e.retry ? new MailError('busy', 'The password store of this device is not ready yet. The app tries again by itself.', { cause: e }) : null);
 
 const EARLY = 3 * 60 * 1000;   // renew this long before a token ends, so it survives the request it is used for
 const YOUNG = 60 * 1000;       // a token this new was not refused because of its age
@@ -27,7 +31,7 @@ export function createTokens({ host, lock, log }, oauth) {
     if (known.has(key) && (!fresh || unsaved.has(key))) return known.get(key);
     let half, set;
     try { half = parse(await secrets.get(`${key}/new`)); set = half || parse(await secrets.get(key)); } catch (e) {
-      throw authError('signin', 'unreadable', 'The saved sign-in of this account could not be read on this device. Please sign in again.', { cause: e });
+      throw notNow(e) || authError('signin', 'unreadable', 'The saved sign-in of this account could not be read on this device. Please sign in again.', { cause: e });
     }
     if (half) await save(key, half).catch(() => {});
     if (set) known.set(key, set); else known.delete(key);

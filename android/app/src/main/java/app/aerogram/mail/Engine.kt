@@ -143,11 +143,11 @@ class Engine(private val app: App, private val problem: () -> String? = { Pages.
         var finished: CompletableDeferred<Ran?>? = null // null: the page died
         private var closed = false
         private val order = Executors.newSingleThreadExecutor { Thread(it, "bridge") }
-        private val lines = Lines(this, app.threads, numbers::incrementAndGet, { SSLContext.getDefault().socketFactory }, app.http.hostnameVerifier, { app.online })
+        private val lines = Lines(this, app.threads, numbers::incrementAndGet, { SSLContext.getDefault().socketFactory }, app.http.hostnameVerifier, { app.connected() })
         private val transfers = Transfers(this, app.threads, numbers::incrementAndGet)
         private val bridge = Bridge(
             this, PhoneJobs(app), app.threads, app.dbThread, app.keyThread, app.database, app.secrets, app.store, app.web, Dns(), lines, transfers, app.updater, { background },
-            ready = { app.main.post { ready = true; if (!stopping) while (early.isNotEmpty()) early.removeFirst().let { (name, data) -> text(event(name, data)) } } },
+            ready = { told -> app.main.post { ready = true; if (!stopping) { app.connected().let { if (it != told) text(event(if (it) "online" else "offline")) }; while (early.isNotEmpty()) early.removeFirst().let { (name, data) -> text(event(name, data)) } } } }, // the network may have come or gone since the page's first question, and `tell` was not heard yet
             ui = { text, number -> app.main.post { if (number == faceNumber && faceLink != null) face?.post(text) } },
             done = { app.main.post { finished?.complete(Ran.WHOLE) } },
         )

@@ -68,7 +68,7 @@ const ready = createEngine(host).then((e) => { engine = e; e.on(send); e.start()
 ready.catch((e) => { host.log('error', `engine: ${e?.stack || e}`); tell('broken', e.message); });
 
 process.parentPort.on('message', async ({ data, ports }) => {
-  if (data.id) { const w = waiting.get(data.id); waiting.delete(data.id); if (w) { if (data.error) w.reject(new MailError(data.error.code || 'server', data.error.message, { retry: false })); else w.resolve(data.result); } return; }
+  if (data.id) { const w = waiting.get(data.id); waiting.delete(data.id); if (w) { if (data.error) w.reject(new MailError(data.error.code || 'server', data.error.message, { retry: data.error.code === 'busy' })); else w.resolve(data.result); } return; }
   if (data.kind === 'port') {
     ui?.close();
     ui = ports[0];

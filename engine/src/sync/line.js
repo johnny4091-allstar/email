@@ -65,7 +65,8 @@ export async function connect(ctx, id, { idle = false, opening } = {}) {
       client.close();
       if (e?.authenticationFailed && !refusedForNow(e) && !again && (await ctx.parts.accounts.rejected(id, 'mail', auth))) continue; // e.g. a token that had just expired
       const plain = explain(e, host);
-      if (plain.code === 'busy') throw plain;
+      // These settings have worked before. A line that breaks off says nothing about them, and nothing about the password.
+      if (['busy', 'offline', 'timeout'].includes(plain.code)) throw plain;
       const better = await ctx.parts.accounts.explain?.(id, e, 'imap').catch?.(() => null); // knows this provider's own reasons
       throw better instanceof MailError ? better : plain;
     }

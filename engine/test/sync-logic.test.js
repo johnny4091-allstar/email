@@ -151,3 +151,27 @@ test('the code of this part runs on every platform and writes nothing to a conso
   const dir = new URL('../src/sync/', import.meta.url);
   for (const f of await readdir(dir)) { const code = (await readFile(new URL(f, dir), 'utf8')).replace(/\/\/.*|\/\*[^]*?\*\//g, ''); assert.ok(!/\bfrom ['"]node:|\bBuffer\b|\bprocess\.|\brequire\(|\bconsole\.|\bdocument\.|\bwindow\./.test(code), f); }
 });
+
+test('a line that breaks off says nothing about the password or the settings, a refusal does', async () => {
+  const { createServer } = net, { MailError } = await import('../src/util.js');
+  for (const [way, expected] of [['login', 'offline'], ['bye', 'offline'], ['greeting', 'offline'], ['closed', 'offline'], ['no', 'auth']]) {
+    const server = createServer((s) => {
+      s.on('error', () => {});
+      if (way === 'greeting') return s.destroy();
+      s.write('* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] hello\r\n');
+      s.on('data', (d) => { for (const line of String(d).split('\r\n').filter(Boolean)) {
+        const tag = line.split(' ')[0];
+        if (!/LOGIN|AUTHENTICATE/i.test(line)) s.write(`* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR\r\n${tag} OK done\r\n`);
+        else if (way === 'no') s.write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
+        else if (way === 'bye') s.end('* BYE down for a moment\r\n'); else s.destroy();
+      } });
+    });
+    await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+    const { port } = server.address(), asked = [];
+    if (way === 'closed') await new Promise((r) => { server.close(r); });
+    const ctx = { host: { platform: 'android' }, store: { account: async () => ({ id: 'a', private: { imap: { host: '127.0.0.1', port, security: 'None' } } }) }, parts: { accounts: { login: async () => ({ user: 'a', pass: 'b' }), rejected: async () => false, explain: async (id, e) => { asked.push(e); return new MailError('auth', 'Wrong password.'); } } } };
+    await assert.rejects(connect(ctx, 'a'), (e) => e.code === expected, way);
+    assert.equal(asked.length, way === 'no' ? 1 : 0, way);
+    server.close();
+  }
+});

@@ -67,8 +67,17 @@ const browse = (url) => {
   if (isWeb(url)) return shell.openExternal(url);
   log('warn', 'refused to open an address');
 };
+/** Right after Windows has started its key store may need a moment. That is no reason to ask for a password again. */
+async function unlock(bytes) {
+  for (const wait of [300, 1000, 3000, 0]) {
+    try { return await safeStorage.decryptStringAsync(bytes); } catch (e) {
+      if (!wait) throw (await safeStorage.isAsyncEncryptionAvailable().catch(() => false)) ? e : Object.assign(e, { code: 'busy' });
+      await new Promise((r) => { setTimeout(r, wait); });
+    }
+  }
+}
 const ANSWERS = {
-  async 'secret-get'(k) { const v = (await loadSecrets())[k]; if (!v) return null; const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(v, 'base64')); if (shouldReEncrypt) await ANSWERS['secret-set'](k, result); return result; },
+  async 'secret-get'(k) { const v = (await loadSecrets())[k]; if (!v) return null; const { result, shouldReEncrypt } = await unlock(Buffer.from(v, 'base64')); if (shouldReEncrypt) await ANSWERS['secret-set'](k, result); return result; },
   async 'secret-set'(k, v) {
     if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error('Windows cannot store passwords safely right now.');
     (await loadSecrets())[k] = (await safeStorage.encryptStringAsync(String(v))).toString('base64'); await storeSecrets();
@@ -123,7 +132,7 @@ function startEngine() {
   e.stderr?.on('data', (d) => log('engine', d)); e.stdout?.on('data', (d) => log('engine', d));
   e.on('message', async ({ id, name, args }) => {
     if (!id) return ORDERS[name]?.(...args);
-    try { e.postMessage({ id, result: await ANSWERS[name](...args) }); } catch (x) { log('error', `${name}: ${x.message}`); e.postMessage({ id, error: { message: x.message } }); }
+    try { e.postMessage({ id, result: await ANSWERS[name](...args) }); } catch (x) { log('error', `${name}: ${x.message}`); e.postMessage({ id, error: { message: x.message, ...(x.code === 'busy' && { code: 'busy' }) } }); }
   });
   e.on('exit', (code) => {
     if (engine !== e) return;

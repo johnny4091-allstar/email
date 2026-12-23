@@ -34,8 +34,8 @@ class App : Application() {
     val store by lazy { Store(File(private, "files")) }
     val secrets by lazy { Secrets(File(private, "secrets.json"), PhoneKeys) { log("warn", it) } }
     val http: OkHttpClient by lazy { OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES).cache(null).connectionPool(ConnectionPool(5, 1, TimeUnit.MINUTES)).connectTimeout(15, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS).build() }
-    val web by lazy { Web(http, File(cacheDir, "spool"), "Aerogram/${BuildConfig.VERSION_NAME}", { log("warn", it) }) { online } }
-    val updater by lazy { Updater(File(noBackupFilesDir, "updates"), http) { online } }
+    val web by lazy { Web(http, File(cacheDir, "spool"), "Aerogram/${BuildConfig.VERSION_NAME}", { log("warn", it) }) { connected() } }
+    val updater by lazy { Updater(File(noBackupFilesDir, "updates"), http) { connected() } }
 
     val engine by lazy { Engine(this) }
     val signIn by lazy { SignIn(this) }
@@ -54,12 +54,15 @@ class App : Application() {
         watchNetwork()
     }
 
+    private val net by lazy { getSystemService(ConnectivityManager::class.java) }
+    private fun can(n: Network?) = n != null && net?.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    private var current: Network? = null; private var able = true
+    private var blocked = false // Android gives this app no network for now, as it does in the background
+    private fun now() { val yes = able && !blocked; if (online != yes) { online = yes; if (yes) fresh("online") else engine.tell("offline") } }
+
     private fun watchNetwork() {
-        val net = getSystemService(ConnectivityManager::class.java) ?: return
-        fun can(n: Network?) = n != null && net.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-        online = can(net.activeNetwork)
-        var current: Network? = null; var able = online; var blocked = false // blocked: Android gives this app no network for now, as it does in the background
-        fun now() { val yes = able && !blocked; if (online != yes) { online = yes; if (yes) fresh("online") else engine.tell("offline") } }
+        val net = net ?: return
+        able = can(net.activeNetwork); online = able
         runCatching {
             net.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(n: Network) { val other = current != null && current != n; current = n; if (other) { blocked = false; if (online) fresh("resume") } }
@@ -69,6 +72,16 @@ class App : Application() {
             }, main)
         }.onFailure { log("warn", "network: ${it.javaClass.simpleName}") }
     }
+
+    /** Android's news about the network can come late or not at all. Before anybody gives up for want of a connection, we look ourselves. Any thread. */
+    fun connected(): Boolean {
+        if (online) return true
+        if (!runCatching { can(net?.activeNetwork) }.getOrDefault(false)) return false // Android names no network either while it holds this app back
+        main.post { able = true; blocked = false; now() }
+        return true
+    }
+    /** The app comes to the front: what was missed meanwhile is made up for. Main thread. */
+    fun awake() { connected(); fresh("resume") }
 
     /** Lines that lie open from before may be dead without anybody having noticed. They go first, then the engine hears of it. Any thread. */
     fun fresh(news: String) = threads.execute { quietly { http.connectionPool.evictAll() }; engine.tell(news) }

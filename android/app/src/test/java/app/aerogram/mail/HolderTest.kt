@@ -51,6 +51,16 @@ class HolderTest {
         assertEquals(listOf("notification", "run"), p.events()); assertEquals("notification", p.heard.last().getJSONObject("data").getString("reason"))
         assertFalse(job.isCompleted); p.say("done"); assertEquals(Ran.WHOLE, result(job)); assertTrue(p.closed)
     }
+    @Test fun `a page that started while the network was away hears that it is back`() {
+        val net = app.getSystemService(android.net.ConnectivityManager::class.java); val call = shadowOf(net).networkCallbacks.single(); val able = net.getNetworkCapabilities(net.activeNetwork!!)!!
+        engine.attach(screen)
+        // The page asks while there is no network. It comes back before the page has the answer, when nobody can tell it yet.
+        sheets[0].ears.text("""{"id":1,"name":"hello","args":[]}"""); Thread.sleep(200)
+        shadowOf(able).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        call.onCapabilitiesChanged(net.activeNetwork!!, able); assertTrue(app.connected())
+        wait { sheets[0].event("online") }
+        assertFalse(sheets[0].heard.first { it.optInt("id") == 1 }.getJSONObject("result").getBoolean("online")); assertEquals(1, sheets[0].events().count { it == "online" })
+    }
     @Test fun `runs wait for each other`() {
         val one = run(); val two = run("alarm"); assertEquals(1, sheets.size); sheets[0].hello(); wait { sheets[0].event("run") }; sheets[0].say("done"); assertEquals(Ran.WHOLE, result(one))
         wait { sheets.size == 2 }; sheets[1].hello(); wait { sheets[1].event("run") }; sheets[1].say("done"); assertEquals(Ran.WHOLE, result(two)); assertTrue(sheets.all { it.closed })

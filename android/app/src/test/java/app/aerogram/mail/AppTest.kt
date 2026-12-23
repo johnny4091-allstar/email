@@ -107,4 +107,11 @@ class AppTest {
         call.onBlockedStatusChanged(n, false); assertTrue(app.online); call.onLost(n); assertFalse(app.online)
         call.onAvailable(n); call.onCapabilitiesChanged(n, able); assertTrue(app.online)
     }
+    @Test fun `news about the network that never came does not keep the app offline`() {
+        val net = app.getSystemService(android.net.ConnectivityManager::class.java); val call = shadowOf(net).networkCallbacks.single(); val n = net.activeNetwork!!
+        shadowOf(net.getNetworkCapabilities(n)!!).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        call.onBlockedStatusChanged(n, true); assertFalse(app.online) // and Android forgets to say that it is over
+        assertTrue(app.connected()); shadowOf(android.os.Looper.getMainLooper()).idle(); assertTrue(app.online)
+        call.onLost(n); shadowOf(net).setDefaultNetworkActive(false); shadowOf(net).setActiveNetworkInfo(null); assertFalse("no network is no network", app.connected()); assertFalse(app.online)
+    }
 }

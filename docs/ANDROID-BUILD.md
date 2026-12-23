@@ -87,7 +87,7 @@ Push through Google would need a server that sees people's mailboxes, which Aero
 
 - Neither WebView can reach the web: every request that is not for the app's own files is refused, and a dead proxy stands behind that. No file or content access, no JavaScript interface objects, no cookies. Remote debugging only in debug builds.
 - Connections are made in Kotlin, with TLS 1.2 or 1.3, and always with certificate and host name checked. Unprotected web traffic is switched off.
-- Passwords and tokens are locked with a key in the phone's Keystore. Mail, secrets and the log are outside every backup and are not carried to a new phone, so people sign in again there.
+- Passwords and tokens are locked with a key in the phone's Keystore. Mail, secrets and the log are outside every backup and are not carried to a new phone, so people sign in again there. When the Keystore is busy or does not find its key, it is asked again; nothing is deleted, and the engine hears `busy`, not `sign in again`.
 - Files from messages open through a temporary permission for one app. Android packages (`.apk` and the like) can be saved but not opened.
 - The log on the phone (`no_backup/mail/log.txt`) has technical lines only.
 

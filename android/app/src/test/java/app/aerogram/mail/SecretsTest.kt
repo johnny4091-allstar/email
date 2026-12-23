@@ -22,12 +22,12 @@ class SecretsTest {
     private val file by lazy { File(folder.root, "secrets.json") }
     /** Stands for the phone's Keystore. */
     private class Pocket : Keys {
-        var key: SecretKey? = null; var trouble: Exception? = null; var times = 0
-        override fun get(): SecretKey? { trouble?.let { if (times-- > 0) throw it }; return key }
-        override fun make(): SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
+        var key: SecretKey? = null; var trouble: Exception? = null; var times = 0; var hides = 0; var made = 0
+        override fun get(): SecretKey? { trouble?.let { if (times-- > 0) throw it }; return if (hides-- > 0) null else key }
+        override fun make(): SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it; made++ }
     }
     private val keys = Pocket()
-    private fun fresh() = Secrets(file, keys)
+    private fun fresh() = Secrets(file, keys, longArrayOf(0, 1, 1, 1))
 
     @Test fun `keeps a password over a restart, locked`() {
         fresh().run { set("imap a1", "pässword 🔑"); set("two", "2"); remove("two") }
@@ -46,6 +46,15 @@ class SecretsTest {
         fresh().set("a", "1"); val key = keys.key; keys.key = null
         assertNull(fresh().get("a")); keys.key = key
         assertEquals("1", fresh().get("a"))
+    }
+    @Test fun `a phone that hides its key for a moment loses nobody's sign-in`() {
+        fresh().set("a", "1"); keys.hides = 2; assertEquals("1", fresh().get("a"))
+        keys.hides = 2; fresh().set("b", "2"); assertEquals("no new key while the old one may come back", 1, keys.made)
+        fresh().run { assertEquals("1", get("a")); assertEquals("2", get("b")) }
+    }
+    @Test fun `an entry that does not open is kept for the next time`() {
+        fresh().set("a", "1"); val right = keys.key; keys.make(); assertNull(fresh().get("a"))
+        keys.key = right; assertEquals("1", fresh().get("a"))
     }
     @Test fun `a busy Keystore is asked again, and forgets nothing`() {
         fresh().set("a", "1"); keys.trouble = KeyStoreException("busy"); keys.times = 2

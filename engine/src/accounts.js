@@ -5,7 +5,7 @@ import { MailError, newId, lower, same } from './util.js';
 import { ALL_PROVIDERS, providerById, providerFor, settingsFor, parseAddress } from '../../js/data/providers.js';
 import { createDiscovery, ownerOf } from './discover.js';
 import { createOAuth, serviceOf, serviceName, authError, askJson } from './auth/oauth.js';
-import { createTokens } from './auth/tokens.js';
+import { createTokens, notNow } from './auth/tokens.js';
 import { checkMail, checkGraph, explain, isLoopback, namesFor } from './auth/check.js';
 
 const TICKET_LIFE = 10 * 60 * 1000, TEST_LIFE = 3 * 60 * 1000;
@@ -209,7 +209,7 @@ export function createAccounts(ctx) {
       const a = await known(id), p = a.private, user = (service === 'smtp' ? p.smtp?.user : DAV.includes(service) ? p.dav?.user || p.smtp?.user : p.imap?.user) || p.user || a.email;
       if (p.auth === 'oauth') return { user, accessToken: await accounts.token(id, service) };
       let pass;
-      try { pass = await host.secrets.get(passwordKey(id)); } catch (e) { throw authError('signin', 'unreadable', `The saved password of ${a.email} could not be read on this device. Please enter it again.`, { cause: e }); }
+      try { pass = await host.secrets.get(passwordKey(id)); } catch (e) { throw notNow(e) || authError('signin', 'unreadable', `The saved password of ${a.email} could not be read on this device. Please enter it again.`, { cause: e }); }
       if (!pass) throw authError('signin', 'missing', `The password of ${a.email} is no longer on this device. Please enter it again.`);
       return { user, pass };
     },

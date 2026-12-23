@@ -26,7 +26,7 @@ class Bridge(
     private val out: Out, private val phone: Phone, private val threads: ExecutorService, private val dbThread: Executor, private val keyThread: Executor,
     private val database: Database, private val secrets: Secrets, private val store: Store, private val web: Web, private val dns: Dns,
     private val lines: Lines, private val transfers: Transfers, private val updater: Updater, private val background: () -> Boolean,
-    private val ready: () -> Unit, private val ui: (String, Int) -> Unit, private val done: () -> Unit,
+    private val ready: (online: Boolean) -> Unit, private val ui: (String, Int) -> Unit, private val done: () -> Unit,
 ) {
     /** Every question gets an answer, also one that makes no sense: the engine would wait for ever. */
     fun text(text: String) {
@@ -50,8 +50,9 @@ class Bridge(
         fun act(): Unit = when (name) {
             "hello" -> {
                 lines.closeAll(); transfers.closeAll()
-                answer(mapOf("version" to phone.version, "services" to phone.services(), "online" to phone.online(), "background" to background(), "today" to LocalDate.now().toString(), "update" to phone.update()))
-                ready()
+                val online = phone.online()
+                answer(mapOf("version" to phone.version, "services" to phone.services(), "online" to online, "background" to background(), "today" to LocalDate.now().toString(), "update" to phone.update()))
+                ready(online)
             }
             "db" -> soon(dbThread) { database.run(args.optJSONArray(0) ?: throw Trouble("invalid", "Nothing to save.")) }
 

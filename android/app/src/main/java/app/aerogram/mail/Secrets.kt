@@ -32,35 +32,46 @@ object PhoneKeys : Keys {
 
 /**
  * Passwords and tokens, each locked with AES-GCM and bound to its name, in one small file outside every backup.
- * When the phone has lost the key (it happens after some repairs and system updates) the entry is gone for good:
- * `get` says null, and the engine asks the person to sign in again.
+ * When the phone has lost the key (it happens after some repairs and system updates) `get` says null, and the engine asks the
+ * person to sign in again. Nothing is thrown away for that: some phones find their key again, or open an entry at the next try.
  */
-class Secrets(private val file: File, private val keys: Keys, private val log: (String) -> Unit = {}) {
+class Secrets(private val file: File, private val keys: Keys, private val waits: LongArray = longArrayOf(0, 100, 400, 1500), private val log: (String) -> Unit = {}) {
     private val store = AtomicFile(file)
     private var known: MutableMap<String, String>? = null
 
     @Synchronized fun get(name: String): String? {
         val sealed = all()[name] ?: return null
-        // Without the key nothing can be opened. The entry stays: should the phone find its key again, all is well.
-        val key = steady { keys.get() } ?: run { log("secrets: the key is gone"); return null }
-        return try { open(key, name, sealed) } catch (e: Exception) {
-            if (e is AEADBadTagException || e is KeyPermanentlyInvalidatedException || e.cause is AEADBadTagException) lost(name, e.javaClass.simpleName)
-            else throw busy(e)
+        var last: Exception? = null
+        for (wait in waits) {
+            if (wait > 0) Thread.sleep(wait)
+            val key = present() ?: run { log("secrets: the key is gone"); return null }
+            try { return open(key, name, sealed) } catch (e: Exception) { last = e }
         }
+        if (!hopeless(last!!)) throw busy(last)
+        log("secrets: an entry cannot be opened (${last.javaClass.simpleName})")
+        return null
     }
     @Synchronized fun set(name: String, value: String) {
-        val key = steady { keys.get() } ?: steady { keys.make() }!!
+        // A new key takes the place of the old one, and with that every other entry is lost. So only when the old one is gone for certain.
+        val key = present() ?: steady { keys.make() }!!
         val sealed = try { seal(key, name, value) } catch (_: KeyPermanentlyInvalidatedException) { seal(steady { keys.make() }!!, name, value) } catch (e: Exception) { throw busy(e) }
         all()[name] = sealed; save()
     }
     @Synchronized fun remove(name: String) { if (all().remove(name) != null) save() }
 
-    private fun lost(name: String, why: String): String? { log("secrets: an entry can no longer be opened ($why)"); all().remove(name); save(); return null }
+    private fun hopeless(e: Exception) = e is AEADBadTagException || e is KeyPermanentlyInvalidatedException || e.cause is AEADBadTagException
     private fun busy(e: Exception) = Trouble("busy", "The phone could not open its password store. Please try again.", e)
+    /** The key. When something was locked with it before, a phone that says it has none is asked again: some say so while they are busy. */
+    private fun present(): SecretKey? {
+        steady { keys.get() }?.let { return it }
+        if (all().isEmpty()) return null
+        for (wait in waits.drop(1)) { Thread.sleep(wait); steady { keys.get() }?.let { log("secrets: the key was found at a later try"); return it } }
+        return null
+    }
     /** The Keystore of some phones is busy right after a start. That is no reason to forget a password. */
     private fun steady(job: () -> SecretKey?): SecretKey? {
         var last: Exception? = null
-        for (wait in longArrayOf(0, 100, 400)) {
+        for (wait in waits) {
             if (wait > 0) Thread.sleep(wait)
             try { return job() } catch (e: Exception) { last = e }
         }

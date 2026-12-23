@@ -5,7 +5,8 @@ import javax.inject.Inject
 plugins { alias(libs.plugins.android.application) }
 
 val project0 = rootDir.parentFile // the Aerogram folder: interface, engine, build tool
-val appVersion = (JsonSlurper().parse(file("$project0/package.json")) as Map<*, *>)["version"] as String
+// Read through `providers`, so that Gradle notices a new version number and does not reuse its remembered settings.
+val appVersion = (JsonSlurper().parseText(providers.fileContents(layout.projectDirectory.file("../../package.json")).asText.get()) as Map<*, *>)["version"] as String
 /** 1.4.2 -> 1004002. `-PversionCode=…` overrides it when Google Play has already seen a number. */
 val code = (findProperty("versionCode") as String?)?.toInt() ?: appVersion.substringBefore('-').split('.').map { it.toInt() }.let { (a, b, c) -> a * 1_000_000 + b * 1_000 + c }
 
